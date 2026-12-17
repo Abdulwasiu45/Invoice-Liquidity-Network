@@ -1,6 +1,7 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { MockInvoiceClient } from '../src/mock-invoice-client.js';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { MockInvoiceClient, MIN_INVOICE_AMOUNT, UnknownTokenError } from '../src/mock-invoice-client.js';
 import { ALICE, BOB, CAROL, DAVE, EVE, USDC_ID, EURC_ID } from '../src/seed.js';
+import type { SubmitInvoiceArgs } from '../src/types.js';
 
 function makeClient() {
   return new MockInvoiceClient();
@@ -61,12 +62,25 @@ describe('MockInvoiceClient — token reads', () => {
     expect(meta.contractId).toBe(USDC_ID);
   });
 
-  it('getTokenMetadata returns placeholder for unknown token', async () => {
+  it('getTokenMetadata returns known metadata for EURC', async () => {
+    const client = makeClient();
+    const meta = await client.getTokenMetadata(EURC_ID);
+    expect(meta.symbol).toBe('EURC');
+    expect(meta.contractId).toBe(EURC_ID);
+  });
+
+  it('getTokenMetadata rejects an unknown token without guessing metadata', async () => {
     const client = makeClient();
     const UNKNOWN = 'CUNKNOWNTOKENADDRESSFORTEST000000000000000000000000000000';
-    const meta = await client.getTokenMetadata(UNKNOWN);
-    expect(meta.contractId).toBe(UNKNOWN);
-    expect(meta.decimals).toBe(7);
+    const err = await client.getTokenMetadata(UNKNOWN).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnknownTokenError);
+    expect((err as UnknownTokenError).contractId).toBe(UNKNOWN);
+    expect((err as Error).message).toContain(UNKNOWN);
+  });
+
+  it('getTokenMetadata does not treat prototype keys as known tokens', async () => {
+    const client = makeClient();
+    await expect(client.getTokenMetadata('constructor')).rejects.toBeInstanceOf(UnknownTokenError);
   });
 
   it('getTokenBalance returns non-zero for seeded address', async () => {
@@ -162,18 +176,24 @@ describe('MockInvoiceClient — write operations', () => {
 
   it('claimDefault on past-due funded invoice transitions to Defaulted', async () => {
     const client = makeClient();
-    // Create a fresh Funded invoice whose due_date is in the past
-    const pastDue = Math.floor(Date.now() / 1000) - 86_400; // yesterday
+    const start = Date.now();
+    // Submit with a valid future due date, fund it, then move the clock past it.
     const { invoiceId } = await client.submitInvoice({
       freelancer: ALICE,
       payer: BOB,
       amount: 1_000_000_000n,
-      dueDate: pastDue,
+      dueDate: Math.floor(start / 1000) + 2 * 86_400,
       discountRate: 500,
       token: USDC_ID,
     });
     await client.fundInvoice(CAROL, invoiceId);
-    await client.claimDefault(CAROL, invoiceId);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start + 3 * 86_400_000);
+      await client.claimDefault(CAROL, invoiceId);
+    } finally {
+      vi.useRealTimers();
+    }
     const inv = await client.getInvoice(invoiceId);
     expect(inv.status).toBe('Defaulted');
   });
@@ -233,5 +253,110 @@ describe('MockInvoiceClient — write operations', () => {
     await client.markPaid(BOB, 3n);
     const after = await client.getPayerScore(BOB);
     expect(after!.settled_on_time).toBe(before!.settled_on_time + 1);
+  });
+});
+
+describe('MockInvoiceClient — submitInvoice input validation', () => {
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const valid = (overrides: Partial<SubmitInvoiceArgs> = {}): SubmitInvoiceArgs => ({
+    freelancer: ALICE,
+    payer: BOB,
+    amount: 1_000_000_000n,
+    dueDate: nowSec() + 30 * 86_400,
+    discountRate: 300,
+    token: USDC_ID,
+    ...overrides,
+  });
+
+  async function expectRejectedWithoutChange(
+    client: MockInvoiceClient,
+    args: SubmitInvoiceArgs,
+    pattern: RegExp
+  ) {
+    const before = await client.getInvoiceCount();
+    await expect(client.submitInvoice(args)).rejects.toThrow(pattern);
+    expect(await client.getInvoiceCount()).toBe(before);
+  }
+
+  it('rejects zero and negative amounts and leaves the invoice count unchanged', async () => {
+    const client = makeClient();
+    await expectRejectedWithoutChange(client, valid({ amount: 0n }), /InvalidAmount/);
+    await expectRejectedWithoutChange(client, valid({ amount: -5_000_000n }), /InvalidAmount/);
+  });
+
+  it('rejects an amount just below the minimum and accepts the minimum', async () => {
+    const client = makeClient();
+    await expectRejectedWithoutChange(
+      client,
+      valid({ amount: MIN_INVOICE_AMOUNT - 1n }),
+      /InvalidAmount/
+    );
+    await expect(client.submitInvoice(valid({ amount: MIN_INVOICE_AMOUNT }))).resolves.toBeDefined();
+  });
+
+  it('rejects a due date less than 24 hours away', async () => {
+    const client = makeClient();
+    await expectRejectedWithoutChange(
+      client,
+      valid({ dueDate: nowSec() + 3_600 }),
+      /DueDateTooSoon/
+    );
+  });
+
+  it('rejects a due date in the past', async () => {
+    const client = makeClient();
+    await expectRejectedWithoutChange(
+      client,
+      valid({ dueDate: nowSec() - 86_400 }),
+      /DueDateTooSoon/
+    );
+  });
+
+  it('accepts a due date just over 24 hours away', async () => {
+    const client = makeClient();
+    await expect(
+      client.submitInvoice(valid({ dueDate: nowSec() + 86_400 + 60 }))
+    ).resolves.toBeDefined();
+  });
+
+  it('rejects a due date more than 365 days away', async () => {
+    const client = makeClient();
+    await expectRejectedWithoutChange(
+      client,
+      valid({ dueDate: nowSec() + 366 * 86_400 }),
+      /DueDateTooFar/
+    );
+  });
+
+  it('rejects discount rates outside 1–5000 bps and accepts the bounds', async () => {
+    const client = makeClient();
+    await expectRejectedWithoutChange(client, valid({ discountRate: 0 }), /InvalidDiscountRate/);
+    await expectRejectedWithoutChange(client, valid({ discountRate: 5_001 }), /InvalidDiscountRate/);
+    await expect(client.submitInvoice(valid({ discountRate: 1 }))).resolves.toBeDefined();
+    await expect(client.submitInvoice(valid({ discountRate: 5_000 }))).resolves.toBeDefined();
+  });
+
+  it('a rejected submission does not consume an invoice ID', async () => {
+    const client = makeClient();
+    const before = await client.getInvoiceCount();
+    await expect(client.submitInvoice(valid({ amount: 0n }))).rejects.toThrow(/InvalidAmount/);
+    const { invoiceId } = await client.submitInvoice(valid());
+    expect(invoiceId).toBe(before + 1n);
+  });
+
+  it('a valid submission stores every input field', async () => {
+    const client = makeClient();
+    const dueDate = nowSec() + 10 * 86_400;
+    const { invoiceId } = await client.submitInvoice(
+      valid({ amount: 2_500_000_000n, dueDate, discountRate: 425, token: EURC_ID })
+    );
+    const invoice = await client.getInvoice(invoiceId);
+    expect(invoice.freelancer).toBe(ALICE);
+    expect(invoice.payer).toBe(BOB);
+    expect(invoice.amount).toBe(2_500_000_000n);
+    expect(invoice.due_date).toBe(BigInt(dueDate));
+    expect(invoice.discount_rate).toBe(425);
+    expect(invoice.token).toBe(EURC_ID);
+    expect(invoice.status).toBe('Pending');
   });
 });
