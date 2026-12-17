@@ -25,7 +25,18 @@
  *   - pinned table:  the "Currently pinned third-party actions" table lists
  *                    exactly the third-party actions in use, with their
  *                    versions;
- *   - references:    every `*.yml` workflow the document names exists.
+ *   - references:    every `*.yml` workflow the document names exists;
+ *   - pull requests: `pull_request_target` runs with the base repository's
+ *                    secrets and a write token, so it is refused unless
+ *                    .github/workflow-policy.json lists the workflow under
+ *                    `triggerExemptions` with a reason; a `pull_request`
+ *                    workflow may not request write scopes or inherit secrets
+ *                    at the top level (contents, id-token, packages,
+ *                    deployments, actions) unless listed under
+ *                    `privilegeExemptions`, and no job may use `write-all`;
+ *   - deployments:   a job bound to an `environment:` (a privileged
+ *                    deployment job) in a workflow that has no top-level
+ *                    `permissions:` block is reported against the job.
  *
  * Dependency-free: plain Node. It reads only the top-level structure of each
  * workflow (`on`, `permissions`, `concurrency`) and `uses:` lines; syntax and
@@ -47,6 +58,11 @@ export const RULES = {
   PINNED_TABLE: 'pinned-table-drift',
   DEAD_REFERENCE: 'dead-workflow-reference',
   PORT: 'port-drift',
+  PR_TARGET: 'pull-request-target',
+  PR_PRIVILEGE: 'pr-privileged-permissions',
+  PR_SECRETS: 'pr-secrets-inherit',
+  JOB_WRITE_ALL: 'job-permissions-write-all',
+  DEPLOY_PERMISSIONS: 'deploy-job-permissions-missing',
 };
 
 export const DOC = 'docs/ci-cd.md';
@@ -309,6 +325,87 @@ export function loadPolicy(root) {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+// ── Pull-request / secrets / deployment checks ───────────────────────────────
+
+const PR_TRIGGERS = ['pull_request', 'pull_request_target'];
+/** Write scopes that let code from a pull request alter the repo, packages or deployments. */
+const PR_SENSITIVE_SCOPES = ['contents', 'id-token', 'packages', 'deployments', 'actions'];
+
+/** Jobs declared under the top-level `jobs:` block: { id, line, lines }. */
+export function parseJobs(text) {
+  const raw = text.split('\n');
+  const start = raw.findIndex((l) => /^jobs:\s*(#.*)?$/.test(l));
+  if (start < 0) return [];
+  const jobs = [];
+  let current = null;
+  for (let i = start + 1; i < raw.length; i++) {
+    const l = raw[i];
+    if (/^\S/.test(l) && !l.startsWith('#')) break; // next top-level key
+    const m = /^ {2}(['"]?)([A-Za-z_][\w-]*)\1:\s*(?:#.*)?$/.exec(l);
+    if (m) {
+      current = { id: m[2], line: i + 1, lines: [] };
+      jobs.push(current);
+    } else if (current) current.lines.push({ text: l, line: i + 1 });
+  }
+  return jobs;
+}
+
+function checkPullRequestSafety(w, policy, report) {
+  const { triggers, permissions } = w.parsed;
+  const isPr = triggers.some((t) => PR_TRIGGERS.includes(t));
+
+  if (triggers.includes('pull_request_target')) {
+    const exempt = (policy.triggerExemptions ?? []).find(
+      (e) => e && e.workflow === w.file && e.trigger === 'pull_request_target'
+    );
+    if (!exempt || typeof exempt.reason !== 'string' || exempt.reason.trim().length < 20) {
+      const line = w.text.split('\n').findIndex((l) => /pull_request_target/.test(l)) + 1;
+      report(
+        RULES.PR_TARGET,
+        w.path,
+        line,
+        '`pull_request_target` runs with base-repo secrets and a write token; use `pull_request` or add a reasoned triggerExemptions entry'
+      );
+    }
+  }
+
+  if (isPr && Array.isArray(permissions)) {
+    for (const p of permissions) {
+      const exempt = (policy.privilegeExemptions ?? []).some(
+        (e) => e && e.workflow === w.file && e.scope === p.key && String(e.reason ?? '').trim().length >= 20
+      );
+      if (p.value === 'write' && PR_SENSITIVE_SCOPES.includes(p.key) && !exempt)
+        report(
+          RULES.PR_PRIVILEGE,
+          w.path,
+          0,
+          `pull-request workflow requests top-level \`${p.key}: write\`; scope it to a non-PR job`
+        );
+    }
+  }
+
+  w.text.split('\n').forEach((l, i) => {
+    if (isPr && /^\s*secrets:\s*inherit\b/.test(l))
+      report(RULES.PR_SECRETS, w.path, i + 1, '`secrets: inherit` in a pull-request workflow exposes every secret');
+    if (/^\s+permissions:\s*write-all\b/.test(l))
+      report(RULES.JOB_WRITE_ALL, w.path, i + 1, 'job-level `permissions: write-all` grants every scope');
+  });
+
+  if (permissions === undefined) {
+    for (const job of parseJobs(w.text)) {
+      const deploys = job.lines.some((j) => /^ {4}environment:/.test(j.text));
+      const scoped = job.lines.some((j) => /^ {4}permissions:/.test(j.text));
+      if (deploys && !scoped)
+        report(
+          RULES.DEPLOY_PERMISSIONS,
+          w.path,
+          job.line,
+          `deployment job "${job.id}" binds an environment but no \`permissions:\` block limits its token`
+        );
+    }
+  }
+}
+
 // ── Checks ───────────────────────────────────────────────────────────────────
 
 export function checkWorkflowPolicy(root) {
@@ -352,6 +449,38 @@ export function checkWorkflowPolicy(root) {
       );
     }
     exemptions.set(e.uses, { ...e, used: false });
+  }
+
+  for (const [i, e] of (policy.triggerExemptions ?? []).entries()) {
+    if (
+      !e ||
+      typeof e.workflow !== 'string' ||
+      e.trigger !== 'pull_request_target' ||
+      typeof e.reason !== 'string' ||
+      e.reason.trim().length < 20
+    )
+      report(
+        RULES.EXEMPTION,
+        POLICY_FILE,
+        0,
+        `triggerExemptions[${i}]: needs "workflow", trigger "pull_request_target" and a reason (at least 20 characters)`
+      );
+  }
+
+  for (const [i, e] of (policy.privilegeExemptions ?? []).entries()) {
+    if (
+      !e ||
+      typeof e.workflow !== 'string' ||
+      !PR_SENSITIVE_SCOPES.includes(e.scope) ||
+      typeof e.reason !== 'string' ||
+      e.reason.trim().length < 20
+    )
+      report(
+        RULES.EXEMPTION,
+        POLICY_FILE,
+        0,
+        `privilegeExemptions[${i}]: needs "workflow", a sensitive "scope" and a reason (at least 20 characters)`
+      );
   }
 
   const thirdParty = new Map(); // action → { versions:Set, shas:Set }
@@ -398,6 +527,7 @@ export function checkWorkflowPolicy(root) {
     if (p === undefined) report(RULES.PERMISSIONS, w.path, 0, 'no top-level `permissions:` block');
     else if (p === 'write-all')
       report(RULES.WRITE_ALL, w.path, line, '`permissions: write-all` grants every scope');
+    checkPullRequestSafety(w, policy, report);
     checkUses(w.path, w.parsed.uses);
   }
   for (const a of composites) checkUses(a.path, a.uses);

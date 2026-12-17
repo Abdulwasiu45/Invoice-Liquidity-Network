@@ -85,6 +85,29 @@ node -e "const b=require('./.artifacts/e2e-evidence-bundle.json'); console.log(b
 
 ---
 
+## Evidence integrity checks (#1514)
+
+Besides the pass/fail content of the run, the bundle refuses artifacts it cannot
+trust. Each is a `verdict.violations` code and makes the build exit non-zero:
+
+| Code | Meaning |
+|---|---|
+| `inconsistent-counts` | The report's totals disagree with its per-suite assertions (edited or truncated report) |
+| `stale-results` | `startTime` is older than `--max-age-minutes` (default 24 h) or more than 5 min in the future |
+| `missing-commit` | No `--commit` and `git rev-parse HEAD` failed — evidence cannot be tied to a release |
+| `missing-ownership` | The ownership manifest is absent (previously this silently skipped the check) |
+| `unreadable-artifact` | An input file exists but is empty or not valid JSON (previously treated as absent) |
+| `artifact-outside-root` | An input resolves outside `--root` |
+| `missing-provenance` | No SHA-256 was recorded for the results file |
+
+`--coverage-exit` is parsed strictly: a blank, non-numeric or bare value is `NaN`,
+which fails the gate instead of defaulting to success.
+
+**Residual risk:** the bundle's hashes are recorded, not signed, so anyone with write
+access to the artifact store can replace the whole bundle. Signing/attestation of the
+bundle is a maintainer decision and out of scope here. The results file carries no
+commit SHA of its own, so freshness (not commit identity) is what ties it to the run.
+
 ## Signals / monitoring
 
 - **Signal:** `verdict.ok` in `e2e-evidence-bundle.json`. Healthy value: `true`.

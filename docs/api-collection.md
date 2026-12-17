@@ -178,7 +178,7 @@ The oracle service computes trust scores for payers, detects fraud signals, and 
 
 ### Notifications Service
 
-The notifications service delivers event-driven alerts via webhook, email, SMS, and WebSocket, with preferences management and delivery audit logging. Testnet: `http://localhost:3011` (development); production URL varies by deployment.
+The notifications service delivers event-driven alerts via webhook, email, SMS, and WebSocket, with preferences management and delivery audit logging. Testnet: `http://localhost:4001` (development); production URL varies by deployment.
 
 #### Health & Metrics
 
@@ -192,8 +192,10 @@ The notifications service delivers event-driven alerts via webhook, email, SMS, 
 
 | Method | Endpoint | Body | Purpose |
 |---|---|---|
+| POST | `/subscribe/challenge` | `{ stellar_address }` | Issue a signed ownership challenge to prove control of the address before subscribing |
 | POST | `/subscribe` | `{ stellar_address, channel: "webhook"\|"email"\|"sms", destination, triggers: [...], webhook_secret?: hex }` | Create notification subscription |
 | DELETE | `/unsubscribe` | `{ id?: number, address?: string, destination?: string }` | Delete subscription (by ID or address+destination) |
+| POST | `/subscriptions/verify` | `{ stellar_address, ...ownership proof }` | Re-prove address ownership; marks every subscription for the address as verified |
 | GET | `/subscriptions/:address` | — | List all subscriptions for an address |
 
 #### Webhook Testing
@@ -207,6 +209,8 @@ The notifications service delivers event-driven alerts via webhook, email, SMS, 
 
 | Method | Endpoint | Query | Purpose |
 |---|---|---|
+| GET | `/metrics/ownership` | — | Ownership-proof control counters (accepted / rejected) |
+| GET | `/metrics/digest-reconciliation` | — | Digest reconciliation counters |
 | GET | `/analytics` | — | Overall delivery analytics (success rates, latency percentiles) |
 | GET | `/analytics/channel-comparison` | — | Per-channel delivery metrics |
 | GET | `/analytics/trends` | `?days=30` | Time-series delivery trends (default 30 days, max 365) |
@@ -225,10 +229,14 @@ The notifications service delivers event-driven alerts via webhook, email, SMS, 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | GET | `/digest/preview/:address` | Preview pending digest items and next send time (without sending) |
-| GET | `/preferences/:address` | Fetch user's notification preferences (channel, frequency, disabled triggers) |
-| PUT | `/preferences/:address` | Update preferences (frequency: immediate/daily/weekly, channel settings) |
-| GET | `/preferences/unsubscribe/:token` | One-click unsubscribe by tokenized link (no auth required) |
-| POST | `/preferences/export` | GDPR data export for an address |
+| GET | `/preferences/:address` | Fetch user's notification preferences (returns defaults if never set) |
+| PUT | `/preferences/:address` | Replace all preferences (frequency: immediate/daily/weekly, channel settings) |
+| PATCH | `/preferences/:address` | Partially update preferences |
+| DELETE | `/preferences/:address` | Reset preferences to defaults |
+| POST | `/preferences/:address/unsubscribe` | Clear all channels immediately |
+| POST | `/preferences/unsubscribe/token/:token` | One-click unsubscribe from the signed, single-use link in outbound email (replay returns 409) |
+| GET | `/preferences/:address/export` | GDPR data export: preferences, active subscriptions and recent delivery log |
+| POST | `/preferences/erasure/:address` | Operator-only erasure (requires `Authorization: Bearer <ERASURE_OPERATOR_TOKEN>`; private, never accepts an address as proof) |
 
 ---
 

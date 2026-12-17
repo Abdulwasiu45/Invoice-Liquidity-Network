@@ -367,3 +367,113 @@ describe('boundaries', () => {
     );
   });
 });
+
+// ── Pull requests, secrets and privileged deployment jobs (#1515) ─────────────
+
+describe('pull-request, secrets and deployment policy', () => {
+  const PRT = `name: Triage
+on:
+  pull_request_target:
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo triage
+`;
+  const reason = 'Labels PRs from forks and never checks out or executes PR code.';
+
+  test('pull_request_target is refused without a reasoned exemption', () => {
+    write('.github/workflows/triage.yml', PRT);
+    syncDocs();
+    assert.deepEqual(rules(), [RULES.PR_TARGET]);
+  });
+
+  test('pull_request_target passes with an exemption and fails with a short reason', () => {
+    write('.github/workflows/triage.yml', PRT);
+    write(
+      '.github/workflow-policy.json',
+      JSON.stringify({
+        triggerExemptions: [{ workflow: 'triage.yml', trigger: 'pull_request_target', reason }],
+      })
+    );
+    syncDocs();
+    assert.deepEqual(rules(), []);
+
+    write(
+      '.github/workflow-policy.json',
+      JSON.stringify({
+        triggerExemptions: [
+          { workflow: 'triage.yml', trigger: 'pull_request_target', reason: 'because' },
+        ],
+      })
+    );
+    assert.deepEqual(rules().sort(), [RULES.EXEMPTION, RULES.PR_TARGET].sort());
+  });
+
+  test('a pull_request workflow cannot request top-level contents: write', () => {
+    write('.github/workflows/ci.yml', CI.replace('contents: read', 'contents: write'));
+    syncDocs();
+    assert.deepEqual(rules(), [RULES.PR_PRIVILEGE]);
+  });
+
+  test('a reasoned privilegeExemptions entry allows it; commenting scopes are not sensitive', () => {
+    write('.github/workflows/ci.yml', CI.replace('contents: read', 'contents: write'));
+    write(
+      '.github/workflow-policy.json',
+      JSON.stringify({
+        privilegeExemptions: [{ workflow: 'ci.yml', scope: 'contents', reason }],
+      })
+    );
+    syncDocs();
+    assert.deepEqual(rules(), []);
+
+    write(
+      '.github/workflows/ci.yml',
+      CI.replace('contents: read', 'contents: read\n  pull-requests: write')
+    );
+    write('.github/workflow-policy.json', JSON.stringify({ exemptions: [] }));
+    syncDocs();
+    assert.deepEqual(rules(), []);
+  });
+
+  test('a push-only workflow may hold contents: write', () => {
+    write(
+      '.github/workflows/deploy.yml',
+      DEPLOY.replace('permissions: {}', 'permissions:\n  contents: write')
+    );
+    syncDocs();
+    assert.deepEqual(rules(), []);
+  });
+
+  test('secrets: inherit in a pull-request workflow', () => {
+    write(
+      '.github/workflows/ci.yml',
+      `${CI}  call:\n    uses: ./.github/workflows/deploy.yml\n    secrets: inherit\n`
+    );
+    syncDocs();
+    assert.deepEqual(rules(), [RULES.PR_SECRETS]);
+  });
+
+  test('job-level permissions: write-all', () => {
+    write(
+      '.github/workflows/deploy.yml',
+      DEPLOY.replace('    runs-on: ubuntu-latest', '    permissions: write-all\n    runs-on: ubuntu-latest')
+    );
+    syncDocs();
+    assert.deepEqual(rules(), [RULES.JOB_WRITE_ALL]);
+  });
+
+  test('an environment-bound deployment job with no permissions anywhere', () => {
+    write(
+      '.github/workflows/deploy.yml',
+      DEPLOY.replace('permissions: {}\n', '').replace(
+        '    runs-on: ubuntu-latest',
+        '    environment: production\n    runs-on: ubuntu-latest'
+      )
+    );
+    syncDocs();
+    assert.deepEqual(rules().sort(), [RULES.DEPLOY_PERMISSIONS, RULES.PERMISSIONS].sort());
+  });
+});

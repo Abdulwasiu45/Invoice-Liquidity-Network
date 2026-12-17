@@ -14,6 +14,10 @@ export const BUNDLE_SCHEMA_VERSION = 1;
 export const BUNDLE_CONTROL = 'e2e-release-evidence';
 export const DEFAULT_RESULTS = '.artifacts/e2e-results.json';
 export const DEFAULT_OUT = '.artifacts/e2e-evidence-bundle.json';
+/** Results older than this are stale: they cannot be evidence for the commit being released. */
+export const DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** Tolerated clock skew before a results timestamp counts as being in the future. */
+export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 /** Parse `--flag=value` / `--flag` arguments into a plain object. */
 export function parseArgs(argv) {
@@ -43,8 +47,11 @@ export function summarizeResults(results, rootDir) {
     Array.isArray(suite?.assertionResults) ? suite.assertionResults : [];
   const number = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 
+  const startTime = Number(results.startTime);
+
   return {
     success: Boolean(results.success),
+    started_at: Number.isFinite(startTime) && startTime > 0 ? new Date(startTime).toISOString() : null,
     total_suites: number(results.numTotalTestSuites) || suites.length,
     total_tests: number(results.numTotalTests),
     passed: number(results.numPassedTests),
@@ -68,7 +75,14 @@ export function summarizeResults(results, rootDir) {
  *
  * @returns {{ ok: boolean, violations: Array<{code:string,message:string}> }}
  */
-export function evaluateEvidence({ summary, gate, ownership, rpcWait }) {
+export function evaluateEvidence({
+  summary,
+  gate,
+  ownership,
+  rpcWait,
+  now = Date.now(),
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+}) {
   const violations = [];
   const fail = (code, message) => violations.push({ code, message });
 
@@ -87,6 +101,35 @@ export function evaluateEvidence({ summary, gate, ownership, rpcWait }) {
     }
     if (!summary.success) {
       fail('unsuccessful-report', 'the vitest report marked the run as unsuccessful');
+    }
+
+    // The headline counters must agree with the per-suite assertions, otherwise
+    // the report was edited or truncated and cannot be trusted as evidence.
+    const accounted = summary.passed + summary.failed + summary.skipped + summary.todo;
+    const suiteTests = summary.suites.reduce((n, s) => n + s.tests, 0);
+    const suiteFailed = summary.suites.reduce((n, s) => n + s.failed, 0);
+    if (accounted !== summary.total_tests || suiteTests !== summary.total_tests) {
+      fail(
+        'inconsistent-counts',
+        `report counters disagree (total ${summary.total_tests}, passed+failed+skipped+todo ${accounted}, per-suite assertions ${suiteTests})`
+      );
+    }
+    if (suiteFailed > summary.failed) {
+      fail(
+        'inconsistent-counts',
+        `suites record ${suiteFailed} failed assertion(s) but the report claims ${summary.failed}`
+      );
+    }
+
+    // A run that predates the freshness window (or claims to start in the
+    // future) is a stale or forged artifact, not evidence for this release.
+    if (summary.started_at) {
+      const age = now - Date.parse(summary.started_at);
+      if (age > maxAgeMs) {
+        fail('stale-results', `the E2E results started ${summary.started_at}, older than the allowed ${Math.round(maxAgeMs / 60000)} minute(s)`);
+      } else if (age < -CLOCK_SKEW_MS) {
+        fail('stale-results', `the E2E results claim a start time in the future (${summary.started_at})`);
+      }
     }
   }
 
@@ -133,17 +176,60 @@ export function buildEvidenceBundle({
   provenance,
   now = () => new Date().toISOString(),
   rootDir,
+  artifactErrors = [],
+  requireProvenance = false,
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
 }) {
   const summary = summarizeResults(results, rootDir);
   const ownershipResult = ownership
     ? validateEnvironmentOwnership(ownership, ownershipOptions)
     : null;
-  const evaluation = evaluateEvidence({ summary, gate, ownership: ownershipResult, rpcWait });
+  const generatedAt = now();
+  const evaluation = evaluateEvidence({
+    summary,
+    gate,
+    ownership: ownershipResult,
+    rpcWait,
+    now: Date.parse(generatedAt),
+    maxAgeMs,
+  });
+
+  // Evidence must be attributable to a commit and built from readable, in-tree inputs.
+  if (!metadata?.commit) {
+    evaluation.violations.push({
+      code: 'missing-commit',
+      message: 'the bundle cannot be tied to a commit (no --commit and git rev-parse failed)',
+    });
+  }
+  if (!ownership) {
+    evaluation.violations.push({
+      code: 'missing-ownership',
+      message: 'the environment ownership manifest was missing or unreadable',
+    });
+  }
+  for (const err of artifactErrors) {
+    evaluation.violations.push({ code: 'unreadable-artifact', message: err });
+  }
+  for (const entry of (provenance ?? []).filter(Boolean)) {
+    if (entry.path.startsWith('../') || entry.path === '..' || /^([a-zA-Z]:|\/)/.test(entry.path)) {
+      evaluation.violations.push({
+        code: 'artifact-outside-root',
+        message: `${entry.path} is outside the repository root and cannot be release evidence`,
+      });
+    }
+  }
+  if (requireProvenance && results && !(provenance ?? []).some((e) => e && e.sha256)) {
+    evaluation.violations.push({
+      code: 'missing-provenance',
+      message: 'no content hash was recorded for the E2E results file',
+    });
+  }
+  evaluation.ok = evaluation.violations.length === 0;
 
   const bundle = {
     schema_version: BUNDLE_SCHEMA_VERSION,
     control: BUNDLE_CONTROL,
-    generated_at: now(),
+    generated_at: generatedAt,
     metadata: metadata ?? {},
     environment_ownership: ownershipResult
       ? {
@@ -171,14 +257,29 @@ function git(args, cwd) {
   }
 }
 
-function readJsonIfExists(path) {
+/**
+ * Read a JSON artifact. A missing file is `undefined`; a file that exists but is
+ * empty or does not parse is recorded in `errors` so it cannot silently pass as
+ * "absent" and is reported as an unreadable artifact.
+ */
+function readJsonIfExists(path, errors = []) {
   if (!existsSync(path)) return undefined;
   try {
     const text = readFileSync(path, 'utf8').trim();
-    return text === '' ? undefined : JSON.parse(text);
-  } catch {
+    if (text === '') {
+      errors.push(`${path} is empty`);
+      return undefined;
+    }
+    return JSON.parse(text);
+  } catch (err) {
+    errors.push(`${path} is not valid JSON: ${err.message}`);
     return undefined;
   }
+}
+
+/** Strict exit-code parse: `--coverage-exit=` / `=abc` / bare flag are NaN (gate fails), never 0. */
+export function parseExitCode(value) {
+  return typeof value === 'string' && /^-?\d+$/.test(value.trim()) ? Number(value) : NaN;
 }
 
 /** Human-readable report for the console. */
@@ -223,15 +324,21 @@ function main() {
   const rpcWaitPath = rpcWaitRel ? resolve(rootDir, rpcWaitRel) : undefined;
   const coverageReportPath = coverageReportRel ? resolve(rootDir, coverageReportRel) : undefined;
 
-  const results = readJsonIfExists(resultsPath);
-  const ownership = readJsonIfExists(ownershipPath);
-  const rpcWait = rpcWaitPath ? readJsonIfExists(rpcWaitPath) : undefined;
-  const coverageReport = coverageReportPath ? readJsonIfExists(coverageReportPath) : undefined;
+  const artifactErrors = [];
+  const results = readJsonIfExists(resultsPath, artifactErrors);
+  const ownership = readJsonIfExists(ownershipPath, artifactErrors);
+  const rpcWait = rpcWaitPath ? readJsonIfExists(rpcWaitPath, artifactErrors) : undefined;
+  const coverageReport = coverageReportPath
+    ? readJsonIfExists(coverageReportPath, artifactErrors)
+    : undefined;
+  const maxAgeMinutes = args['max-age-minutes'] !== undefined ? Number(args['max-age-minutes']) : NaN;
+  const maxAgeMs = Number.isFinite(maxAgeMinutes) && maxAgeMinutes > 0 ? maxAgeMinutes * 60_000 : DEFAULT_MAX_AGE_MS;
 
   const gate = {
     ran: results !== undefined || coverageReport !== undefined,
+    // A non-numeric --coverage-exit is NaN, which fails the gate rather than defaulting to success.
     exit_code:
-      args['coverage-exit'] !== undefined ? Number(args['coverage-exit']) : 0,
+      args['coverage-exit'] !== undefined ? parseExitCode(args['coverage-exit']) : 0,
     report: coverageReport?.summary ?? coverageReport ?? null,
   };
 
@@ -267,6 +374,9 @@ function main() {
     metadata,
     provenance,
     rootDir,
+    artifactErrors,
+    requireProvenance: true,
+    maxAgeMs,
   });
 
   const outPath = resolve(rootDir, outRel);

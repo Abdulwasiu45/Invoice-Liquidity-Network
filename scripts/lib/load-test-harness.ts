@@ -32,6 +32,7 @@ export interface RequestRecord {
   status: number;
   success: boolean;
   error?: string;
+  retryAfterSec?: number;
   timestamp: number;
 }
 
@@ -91,6 +92,7 @@ export interface LoadTestReport {
     status: number;
     success: boolean;
     error?: string;
+    retryAfterSec?: number;
   }>;
 }
 
@@ -122,7 +124,10 @@ export interface LoadTestConfig {
   trafficShape?: TrafficShape;
   /** Simulated day length for the diurnal cycle, compressed to fit test duration. @default REALISTIC_DIURNAL_PERIOD_MS */
   diurnalPeriodMs?: number;
+  oracleStalenessThresholds?: OracleStalenessThresholds;
 }
+
+export const DEFAULT_ORACLE_URL = 'http://localhost:3010';
 
 // ── Realistic traffic-shape model (Issue #1091) ────────────────────────────
 
@@ -211,7 +216,6 @@ export function getInterRequestDelayMs(config: LoadTestConfig, elapsedMs: number
   // Clamp so a pathological sample can't stall a worker indefinitely or
   // fire requests faster than the event loop can realistically schedule.
   return Math.min(Math.max(delay, 0), BASE_INTER_REQUEST_DELAY_MS * 20);
-  oracleStalenessThresholds?: OracleStalenessThresholds;
 }
 
 // ── 10× Peak Notification Volume — Validated Ceiling Constants ────────────────
@@ -400,7 +404,7 @@ export function getNotificationRequests(baseUrl: string): TestRequest[] {
 export async function executeRequest(
   req: TestRequest,
   timeoutMs = 5000
-): Promise<{ status: number; ok: boolean; error?: string }> {
+): Promise<{ status: number; ok: boolean; error?: string; retryAfterSec?: number }> {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -416,9 +420,16 @@ export async function executeRequest(
 
     await response.text();
 
+    // Retry-After (seconds) on 429/503 is the provider/service quota signal the
+    // 10× analysis reports on. HTTP-date forms are ignored (not a delay we can sum).
+    const header = response.headers?.get?.('retry-after');
+    const retryAfter = header == null || header === '' ? NaN : Number(header);
     return {
       status: response.status,
       ok: response.ok,
+      ...((response.status === 429 || response.status === 503) && Number.isFinite(retryAfter) && retryAfter >= 0
+        ? { retryAfterSec: retryAfter }
+        : {}),
     };
   } catch (err: any) {
     return {
@@ -479,8 +490,17 @@ export function analyzeBottleneck(report: LoadTestReport): BottleneckAnalysis {
   const p95 = report.latencies.p95;
   const errRate = report.metadata.errorRate;
   const total = report.metadata.totalRequests || 1;
-  const rateLimited = report.errors.find((e) => /429|Rate limit|Too many requests/i.test(e.error))?.count ?? 0;
-  const timeouts = report.errors.find((e) => /Timeout/i.test(e.error))?.count ?? 0;
+  // Count from per-request records when present (every failure string is included);
+  // fall back to summing every matching error bucket, not just the first one found.
+  const sumErrors = (re: RegExp) =>
+    report.errors.filter((e) => re.test(e.error)).reduce((a, b) => a + b.count, 0);
+  const records = report.rawRequests ?? [];
+  const rateLimited = records.length
+    ? records.filter((r) => r.status === 429).length
+    : sumErrors(/\b429\b|Rate limit|Too many requests/i);
+  const timeouts = records.length
+    ? records.filter((r) => r.status === 0 && /timeout/i.test(r.error ?? '')).length
+    : sumErrors(/Timeout/i);
   const rateLimitedPct = (rateLimited / total) * 100;
   const timeoutPct = (timeouts / total) * 100;
   const dbErrors = report.errors.filter((e) => /SQLITE_BUSY|database|DB/i.test(e.error)).reduce((a, b) => a + b.count, 0);
@@ -531,6 +551,72 @@ export function analyzeBottleneck(report: LoadTestReport): BottleneckAnalysis {
   };
 }
 
+// ── Delivery semantics ───────────────────────────────────────────────────────
+
+export interface DeliverySemantics {
+  total: number;
+  /** 2xx — accepted by the service. */
+  accepted: number;
+  /** 429 — service or provider quota exhausted; a client MUST back off and retry. */
+  rateLimited: number;
+  /** 409 — duplicate/idempotent rejection (e.g. re-subscribing an existing destination). */
+  duplicates: number;
+  /** 502/503/504 — transient upstream/provider failure; safe to retry with backoff. */
+  retryableServerErrors: number;
+  /** Other 5xx — not known to be retry-safe. */
+  serverErrors: number;
+  /** Other 4xx — request rejected; retrying cannot help. */
+  clientErrors: number;
+  /** Aborted at the client timeout — outcome UNKNOWN: the service may still have delivered. */
+  timeouts: number;
+  /** status 0 without a timeout — connection refused/reset. */
+  networkErrors: number;
+  /** Largest Retry-After seen (seconds), 0 if none. */
+  maxRetryAfterSec: number;
+}
+
+/**
+ * Classify every recorded request by delivery outcome. Counting is by HTTP status
+ * on each record (not by error-string lookup), so every distinct failure string is
+ * included and the buckets always sum to `total`.
+ *
+ * Verified semantics of this harness (it is a load generator, not a delivery client):
+ * each request is a single attempt — nothing is retried and Retry-After is reported,
+ * not obeyed; subscribe calls use fresh random addresses so duplicates (409) are not
+ * expected and are counted separately instead of as generic errors; a timeout is an
+ * indeterminate outcome, not a confirmed failure.
+ */
+export function summarizeDeliverySemantics(
+  report: Pick<LoadTestReport, 'rawRequests'>
+): DeliverySemantics {
+  const out: DeliverySemantics = {
+    total: 0,
+    accepted: 0,
+    rateLimited: 0,
+    duplicates: 0,
+    retryableServerErrors: 0,
+    serverErrors: 0,
+    clientErrors: 0,
+    timeouts: 0,
+    networkErrors: 0,
+    maxRetryAfterSec: 0,
+  };
+  for (const r of report.rawRequests) {
+    out.total++;
+    out.maxRetryAfterSec = Math.max(out.maxRetryAfterSec, r.retryAfterSec ?? 0);
+    if (r.status === 0) {
+      if (/timeout/i.test(r.error ?? '')) out.timeouts++;
+      else out.networkErrors++;
+    } else if (r.status === 429) out.rateLimited++;
+    else if (r.status === 409) out.duplicates++;
+    else if (r.status >= 200 && r.status < 300) out.accepted++;
+    else if (r.status === 502 || r.status === 503 || r.status === 504) out.retryableServerErrors++;
+    else if (r.status >= 500) out.serverErrors++;
+    else out.clientErrors++; // 1xx/3xx/other 4xx: not an accepted delivery
+  }
+  return out;
+}
+
 export function getTenXNotificationConfig(overrides: Partial<LoadTestConfig> = {}): LoadTestConfig {
   return {
     service: 'notifications',
@@ -545,6 +631,84 @@ export function getTenXNotificationConfig(overrides: Partial<LoadTestConfig> = {
     avgThreshold: overrides.avgThreshold ?? 200,
     rpsThreshold: overrides.rpsThreshold ?? TEN_X_PEAK_NOTIFICATION_RPS * 0.75, // must sustain ≥75% of 10×
   };
+}
+
+// ── Oracle service ───────────────────────────────────────────────────────
+
+export function getOracleRequests(baseUrl: string): TestRequest[] {
+  const randomPayer = getRandomStellarAddress();
+  const randomInvoiceId = Math.floor(Math.random() * 1000) + 1;
+  const randomAmount = (Math.floor(Math.random() * 10000) + 1).toString();
+
+  return [
+    { name: 'Oracle Health', method: 'GET', path: `${baseUrl}/health` },
+    { name: 'Oracle V1 Health', method: 'GET', path: `${baseUrl}/v1/health` },
+    {
+      name: 'Oracle Verify',
+      method: 'POST',
+      path: `${baseUrl}/v1/verify`,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payer: randomPayer, amount: randomAmount, invoiceId: randomInvoiceId }),
+    },
+    {
+      name: 'Oracle Verify Alt',
+      method: 'POST',
+      path: `${baseUrl}/verify`,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ payer: randomPayer, amount: randomAmount, invoiceId: randomInvoiceId }),
+    },
+  ];
+}
+
+export function oracleServiceScenario(
+  baseUrl: string,
+  sourceCount: number = 15,
+  requestsPerMinute: number = 75
+): TestRequest[] {
+  const requests: TestRequest[] = [];
+  const sources = Array.from({ length: sourceCount }, () => getRandomStellarAddress());
+  const invoicesPerSource = Math.max(1, Math.floor(requestsPerMinute / sourceCount));
+
+  for (let i = 0; i < sourceCount; i++) {
+    for (let j = 0; j < invoicesPerSource; j++) {
+      const payer = sources[i];
+      const invoiceId = Math.floor(Math.random() * 100000) + 1;
+      const amount = (Math.floor(Math.random() * 100000) + 1).toString();
+      requests.push({
+        name: `Oracle Verify (${i}-${j})`,
+        method: 'POST',
+        path: `${baseUrl}/v1/verify`,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payer, amount, invoiceId }),
+      });
+    }
+  }
+
+  return requests;
+}
+
+export function checkOracleStalenessThresholds(
+  report: LoadTestReport,
+  thresholds: OracleStalenessThresholds
+): string[] {
+  const violations: string[] = [];
+
+  if (report.metadata.rps < thresholds.minThroughputRps) {
+    violations.push(
+      `Oracle throughput (${report.metadata.rps.toFixed(2)} RPS) below staleness threshold of ${thresholds.minThroughputRps} RPS — risk of stale oracle data`
+    );
+  }
+
+  const verificationEndpoint = report.endpoints.find(
+    (e) => e.name.includes('Oracle Verify') || e.name.includes('Oracle Verify Alt')
+  );
+  if (verificationEndpoint && verificationEndpoint.avg > thresholds.verificationLatencySloMs) {
+    violations.push(
+      `Oracle verification latency (${verificationEndpoint.avg.toFixed(2)}ms avg) exceeds SLO of ${thresholds.verificationLatencySloMs}ms`
+    );
+  }
+
+  return violations;
 }
 
 // ── Core runner ──────────────────────────────────────────────────────────────
@@ -586,6 +750,7 @@ export async function runLoadTest(config: LoadTestConfig): Promise<LoadTestRepor
         status: response.status,
         success: response.ok,
         error: response.error,
+        retryAfterSec: response.retryAfterSec,
         timestamp: reqStart,
       });
 
@@ -697,6 +862,7 @@ export async function runLoadTest(config: LoadTestConfig): Promise<LoadTestRepor
     metadata: {
       timestamp: new Date().toISOString(),
       service: config.service,
+      trafficShape: config.trafficShape ?? 'uniform',
       durationSeconds: testActualDurationSec,
       concurrency: config.concurrency,
       totalRequests,
@@ -724,6 +890,7 @@ export async function runLoadTest(config: LoadTestConfig): Promise<LoadTestRepor
       status: r.status,
       success: r.success,
       error: r.error,
+      ...(r.retryAfterSec !== undefined ? { retryAfterSec: r.retryAfterSec } : {}),
     })),
   };
 
@@ -774,6 +941,7 @@ export async function runLoadTest(config: LoadTestConfig): Promise<LoadTestRepor
       status: r.status,
       success: r.success,
       error: r.error,
+      ...(r.retryAfterSec !== undefined ? { retryAfterSec: r.retryAfterSec } : {}),
     })),
   };
 }

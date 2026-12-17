@@ -806,6 +806,7 @@ touches a workflow. "Concurrency" is `cancel superseded` (`cancel-in-progress: t
 | [`sdk-e2e-local-node.yml`](../.github/workflows/sdk-e2e-local-node.yml) | `push`, `workflow_dispatch` | `contents: read` | queue |
 | [`sdk-export-maps.yml`](../.github/workflows/sdk-export-maps.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
 | [`sdk-package-names.yml`](../.github/workflows/sdk-package-names.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
+| [`sdk-release-gates.yml`](../.github/workflows/sdk-release-gates.yml) | `pull_request`, `push`, `workflow_dispatch` | `contents: read` | cancel superseded |
 | [`sdk-release.yml`](../.github/workflows/sdk-release.yml) | `push`, `pull_request`, `workflow_dispatch` | `contents: read` | queue |
 | [`sdk-support-windows.yml`](../.github/workflows/sdk-support-windows.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |
 | [`security-docs.yml`](../.github/workflows/security-docs.yml) | `pull_request`, `push`, `schedule`, `workflow_dispatch` | `contents: read` | cancel superseded |

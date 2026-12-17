@@ -20,9 +20,13 @@
  * allows explicit --duration / --concurrency overrides for sweep experiments.
  */
 
+import { fileURLToPath } from 'node:url';
+import { resolve as resolvePath } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import {
   getTenXNotificationConfig,
   analyzeBottleneck,
+  summarizeDeliverySemantics,
   TrafficShape,
   TEN_X_PEAK_NOTIFICATION_RPS,
   TEN_X_NOTIFICATION_CONCURRENCY,
@@ -36,7 +40,7 @@ import {
   writeJsonReport,
 } from './lib/load-test-harness.js';
 
-function parseArgs(): {
+export interface ParsedArgs {
   tenX: boolean;
   trafficShape: TrafficShape;
   duration?: number;
@@ -46,27 +50,63 @@ function parseArgs(): {
   report?: string;
   json?: string;
   help: boolean;
-} {
-  const raw = process.argv.slice(2);
-  const out: any = { tenX: false, trafficShape: 'uniform', help: false };
+}
+
+const VALUE_FLAGS = new Set([
+  '--traffic-shape',
+  '--duration',
+  '--concurrency',
+  '--indexer-url',
+  '--notifications-url',
+  '--report',
+  '--json',
+]);
+
+function positiveInt(flag: string, value: string, errors: string[]): number | undefined {
+  // Number() (not parseInt) so "10s" / "1e3" / "" are rejected instead of silently truncated.
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(n) || n < 1) {
+    errors.push(`${flag} must be a positive integer, got "${value}"`);
+    return undefined;
+  }
+  return n;
+}
+
+/**
+ * Pure argv parser. Returns every problem instead of exiting so it can be tested.
+ * A typo'd flag or a flag missing its value is an error: silently falling back to
+ * the default smoke profile would report a pass for a test nobody asked for.
+ */
+export function parseArgs(raw: string[]): { args: ParsedArgs; errors: string[] } {
+  const args: ParsedArgs = { tenX: false, trafficShape: 'uniform', help: false };
+  const errors: string[] = [];
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i];
-    if (a === '--ten-x' || a === '--10x') out.tenX = true;
-    else if (a === '--traffic-shape' && raw[i + 1]) out.trafficShape = raw[++i];
-    else if (a === '--duration' && raw[i + 1]) out.duration = parseInt(raw[++i], 10);
-    else if (a === '--concurrency' && raw[i + 1]) out.concurrency = parseInt(raw[++i], 10);
-    else if (a === '--indexer-url' && raw[i + 1]) out.indexerUrl = raw[++i];
-    else if (a === '--notifications-url' && raw[i + 1]) out.notificationsUrl = raw[++i];
-    else if (a === '--report' && raw[i + 1]) out.report = raw[++i];
-    else if (a === '--json' && raw[i + 1]) out.json = raw[++i];
-    else if (a === '-h' || a === '--help') out.help = true;
-    else if (a.startsWith('--service')) { /* ignored — always notifications */ }
+    if (a === '--ten-x' || a === '--10x') args.tenX = true;
+    else if (a === '-h' || a === '--help') args.help = true;
+    else if (a === '--service' || a.startsWith('--service=')) {
+      // ignored — always notifications; consume a separate value if given
+      if (a === '--service' && raw[i + 1] && !raw[i + 1].startsWith('-')) i++;
+    } else if (VALUE_FLAGS.has(a)) {
+      const value = raw[i + 1];
+      if (value === undefined || value.startsWith('--')) {
+        errors.push(`${a} requires a value`);
+        continue;
+      }
+      i++;
+      if (a === '--traffic-shape') {
+        if (value !== 'uniform' && value !== 'realistic')
+          errors.push(`Invalid --traffic-shape "${value}". Must be "uniform" or "realistic".`);
+        else args.trafficShape = value;
+      } else if (a === '--duration') args.duration = positiveInt(a, value, errors);
+      else if (a === '--concurrency') args.concurrency = positiveInt(a, value, errors);
+      else if (a === '--indexer-url') args.indexerUrl = value;
+      else if (a === '--notifications-url') args.notificationsUrl = value;
+      else if (a === '--report') args.report = value;
+      else if (a === '--json') args.json = value;
+    } else errors.push(`Unknown argument "${a}"`);
   }
-  if (out.trafficShape !== 'uniform' && out.trafficShape !== 'realistic') {
-    console.error(`${colors.red}Invalid --traffic-shape "${out.trafficShape}". Must be "uniform" or "realistic".${colors.reset}`);
-    process.exit(1);
-  }
-  return out;
+  return { args, errors };
 }
 
 function printUsage(): void {
@@ -90,11 +130,17 @@ Validated ceiling (sweep 25→150 VUs): ${VALIDATED_NOTIFICATION_CEILING_RPS} RP
 `);
 }
 
+const SUMMARY_FILE = 'load-test-notifications-10x-summary.json';
+
 async function main(): Promise<void> {
-  const args = parseArgs();
+  const { args, errors } = parseArgs(process.argv.slice(2));
   if (args.help) {
     printUsage();
     process.exit(0);
+  }
+  if (errors.length > 0) {
+    for (const e of errors) console.error(`${colors.red}${e}${colors.reset}`);
+    process.exit(1);
   }
 
   const base = args.tenX
@@ -117,12 +163,6 @@ async function main(): Promise<void> {
         avgThreshold: 200,
         rpsThreshold: 10,
       };
-
-  // If --ten-x but user overrode duration/concurrency, they already applied in getTenXNotificationConfig;
-  // otherwise ensure overrides still apply for non-10× case
-  if (!args.tenX) {
-    // already handled
-  }
 
   console.log(`\n${colors.bright}${colors.magenta}=== NOTIFICATIONS LOAD TEST ${args.tenX ? '(10× PEAK)' : '(smoke)'} ===${colors.reset}`);
   console.log(`${colors.bright}Mode:${colors.reset}            ${args.tenX ? `10× peak validated ceiling sweep` : 'smoke'}`);
@@ -150,28 +190,46 @@ async function main(): Promise<void> {
     console.log(`Reason: ${ba.reason}`);
     console.log(`Recommendation for concurrent batch: ${ba.recommendation}`);
     console.log(`${colors.dim}→ Update notifications/src/config.ts RATE_LIMIT_* and delivery.ts webhookBackoffBaseMs / jitter using these numbers.${colors.reset}\n`);
+    // Delivery semantics: classify by HTTP status so retries/duplicates/quotas are
+    // visible to CI instead of being folded into one error rate.
+    const delivery = summarizeDeliverySemantics(report);
+    console.log(
+      `Delivery outcomes: accepted=${delivery.accepted} 429=${delivery.rateLimited} duplicate(409)=${delivery.duplicates} ` +
+        `retryable5xx=${delivery.retryableServerErrors} other5xx=${delivery.serverErrors} 4xx=${delivery.clientErrors} ` +
+        `timeout(unknown outcome)=${delivery.timeouts} network=${delivery.networkErrors} maxRetryAfter=${delivery.maxRetryAfterSec}s`
+    );
     // Also emit a short JSON summary that CI can parse
     const summary = {
+      generatedAt: report.metadata.timestamp,
+      durationSeconds: report.metadata.durationSeconds,
+      totalRequests: report.metadata.totalRequests,
       tenXTargetRps: TEN_X_PEAK_NOTIFICATION_RPS,
       measuredPeakRps: MEASURED_PEAK_NOTIFICATION_RPS,
       validatedCeilingRps: ba.validatedCeilingRps,
       validatedCeilingConcurrency: ba.validatedCeilingConcurrency,
       bottleneck: ba.bottleneck,
       signals: ba.signals,
+      delivery,
       recommendation: ba.recommendation,
       thresholdsPassed: report.thresholds.passed,
     };
     try {
-      const { writeFileSync } = await import('fs');
-      writeFileSync('load-test-notifications-10x-summary.json', JSON.stringify(summary, null, 2), 'utf-8');
-      console.log(`${colors.dim}10× summary written to load-test-notifications-10x-summary.json${colors.reset}`);
-    } catch {}
+      writeFileSync(SUMMARY_FILE, JSON.stringify(summary, null, 2), 'utf-8');
+      console.log(`${colors.dim}10× summary written to ${SUMMARY_FILE}${colors.reset}`);
+    } catch (err) {
+      // CI parses this file; a missing/stale summary must not read as a pass.
+      console.error(`${colors.red}Could not write ${SUMMARY_FILE}: ${err instanceof Error ? err.message : String(err)}${colors.reset}`);
+      process.exitCode = 1;
+      return;
+    }
   }
 
   process.exitCode = report.thresholds.passed ? 0 : 1;
 }
 
-main().catch((err) => {
-  console.error(`${colors.red}Notifications load test failed: ${err instanceof Error ? err.message : String(err)}${colors.reset}`);
-  process.exit(1);
-});
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolvePath(process.argv[1])) {
+  main().catch((err) => {
+    console.error(`${colors.red}Notifications load test failed: ${err instanceof Error ? err.message : String(err)}${colors.reset}`);
+    process.exit(1);
+  });
+}

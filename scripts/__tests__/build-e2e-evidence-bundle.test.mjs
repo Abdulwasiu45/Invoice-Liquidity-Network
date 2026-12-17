@@ -55,6 +55,12 @@ function ownership(asOf = '2026-10-16') {
         },
       ],
     },
+    environment: {
+      name: 'e2e-local-stellar',
+      provider: 'github-actions-ubuntu-latest',
+      node_image: 'stellar/quickstart:latest',
+      rpc_url: 'http://localhost:8000/soroban/rpc',
+    },
     runbook: 'docs/runbooks/e2e-environment-ownership.md',
     __asOf: asOf,
   };
@@ -192,5 +198,56 @@ describe('fileProvenance', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// ── Evidence integrity (#1514) ────────────────────────────────────────────────
+
+import { parseExitCode } from '../build-e2e-evidence-bundle.mjs';
+
+describe('evidence integrity', () => {
+  const codes = (result) => result.violations.map((v) => v.code);
+
+  it('rejects results whose counters disagree with their assertions (tampering)', () => {
+    const tampered = { ...vitestReport({ passed: 1, failed: 2, success: true }), numFailedTests: 0, numPassedTests: 3 };
+    const result = build({ results: tampered });
+    assert.equal(result.ok, false);
+    assert.ok(codes(result).includes('inconsistent-counts'));
+  });
+
+  it('rejects stale results and results from the future, accepts fresh ones', () => {
+    const at = Date.parse(NOW());
+    assert.ok(codes(build({ results: { ...vitestReport(), startTime: at - 3 * 86_400_000 } })).includes('stale-results'));
+    assert.ok(codes(build({ results: { ...vitestReport(), startTime: at + 3_600_000 } })).includes('stale-results'));
+    assert.equal(build({ results: { ...vitestReport(), startTime: at - 60_000 } }).ok, true);
+  });
+
+  it('requires a commit, an ownership manifest and readable artifacts', () => {
+    assert.ok(codes(build({ metadata: {} })).includes('missing-commit'));
+    assert.ok(codes(build({ ownership: undefined })).includes('missing-ownership'));
+    const unreadable = build({ artifactErrors: ['e2e-results.json is not valid JSON: Unexpected end'] });
+    assert.ok(codes(unreadable).includes('unreadable-artifact'));
+  });
+
+  it('rejects artifacts outside the repo root and missing result hashes when required', () => {
+    const outside = build({ provenance: [{ path: '../elsewhere/results.json', sha256: 'a'.repeat(64), bytes: 1 }] });
+    assert.ok(codes(outside).includes('artifact-outside-root'));
+    assert.ok(codes(build({ requireProvenance: true, provenance: [] })).includes('missing-provenance'));
+    assert.equal(
+      build({
+        requireProvenance: true,
+        provenance: [{ path: '.artifacts/e2e-results.json', sha256: 'b'.repeat(64), bytes: 1 }],
+      }).ok,
+      true
+    );
+  });
+
+  it('parses --coverage-exit strictly so a blank or garbage value fails the gate', () => {
+    assert.equal(parseExitCode('0'), 0);
+    assert.equal(parseExitCode('1'), 1);
+    assert.ok(Number.isNaN(parseExitCode('')));
+    assert.ok(Number.isNaN(parseExitCode('abc')));
+    assert.ok(Number.isNaN(parseExitCode(true)));
+    assert.equal(build({ gate: { ran: true, exit_code: parseExitCode('') } }).ok, false);
   });
 });

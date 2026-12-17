@@ -28,6 +28,11 @@ that keeps those statements true.
 | `pinned-table-drift` | The pinned-actions table misses an action or version in use, lists an unused one, or quotes a wrong SHA |
 | `dead-workflow-reference` | `docs/ci-cd.md` names a `*.yml` workflow that does not exist |
 | `port-drift` | `packages/docs/content/ci-cd.mdx` is missing or its inventory differs |
+| `pull-request-target` | A workflow triggers on `pull_request_target` (base-repo secrets + write token) without a reasoned `triggerExemptions` entry in `.github/workflow-policy.json` |
+| `pr-privileged-permissions` | A `pull_request`/`pull_request_target` workflow requests top-level `contents`, `id-token`, `packages`, `deployments` or `actions: write` without a reasoned `privilegeExemptions` entry |
+| `pr-secrets-inherit` | A pull-request workflow passes `secrets: inherit` |
+| `job-permissions-write-all` | Any job sets `permissions: write-all` |
+| `deploy-job-permissions-missing` | A job bound to an `environment:` (a deployment job) sits in a workflow with no top-level `permissions:` to limit its token |
 | `workflow-unreadable` | A workflow's top-level structure cannot be read — fails closed |
 
 Baseline when introduced (#1286), on `dev`:
@@ -43,6 +48,24 @@ Baseline when introduced (#1286), on `dev`:
   coverage gate as failed).
 
 After: **0** of each.
+
+### Pull requests, secrets and deployment jobs (#1515)
+
+Verified behaviour: the checker reads only top-level structure and `uses:` lines,
+plus job headers and job-level `permissions:`/`environment:` keys. The source of
+truth is the workflow files; exemptions live in `.github/workflow-policy.json`
+(`triggerExemptions`: `{workflow, trigger: "pull_request_target", reason}`;
+`privilegeExemptions`: `{workflow, scope, reason}`; reasons need ≥ 20 characters).
+An invalid exemption entry fails closed (`exemption-invalid`). Two existing
+workflows (`cli-docs.yml`, `sdk-api-docs.yml`) hold `contents: write` while also
+triggering on `pull_request`; both are exempted with the reason that the commit-back
+step is gated to `push`.
+
+**Residual risk / maintainer decision:** the exemptions above should be removed by
+splitting the push-only commit-back job into its own workflow. Fork pull requests
+always receive a read-only token, so the exposure is limited to same-repo branches.
+Job-level `permissions` and step-level `if:` guards are not evaluated (only
+`write-all` and the deployment-job rule are); `actionlint` remains the syntax check.
 
 ## Run it
 
