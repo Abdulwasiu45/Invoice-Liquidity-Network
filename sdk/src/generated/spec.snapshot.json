@@ -1,0 +1,19 @@
+[
+  {
+    "type": "SCSpecEntryUDTErrorEnumV0",
+    "name": "ContractError",
+    "doc": "Contract-level errors returned by the ILN smart contract.",
+    "cases": [
+      { "name": "InvoiceNotFound", "value": 1 },
+      { "name": "AlreadyFunded", "value": 2 },
+      { "name": "AlreadyPaid", "value": 3 },
+      { "name": "NotFunder", "value": 4 },
+      { "name": "NotPayer", "value": 5 },
+      { "name": "NotDueYet", "value": 6 },
+      { "name": "InvalidAmount", "value": 7 },
+      { "name": "InvalidDiscount", "value": 8 },
+      { "name": "InvalidDueDate", "value": 9 },
+      { "name": "Unauthorized", "value": 10 }
+    ]
+  }
+]

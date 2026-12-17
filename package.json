@@ -82,6 +82,8 @@
     "test:drift": "node --test scripts/__tests__/check-monorepo-map-drift.test.mjs",
     "check:sdk-fixture-mocks": "node scripts/check-sdk-fixture-mocks.mjs",
     "test:sdk-fixture-mocks": "node --test scripts/__tests__/check-sdk-fixture-mocks.test.mjs",
+    "check:generated-types": "node scripts/check-generated-types.mjs",
+    "test:generated-types": "node --test scripts/__tests__/check-generated-types.test.mjs",
     "check:contract-abi-compat": "node scripts/check-contract-abi-compatibility.mjs",
     "test:contract-abi-compat": "node --test scripts/__tests__/check-contract-abi-compatibility.test.mjs",
     "release:verify-dry-run": "node scripts/verify-release-dry-run.mjs",

@@ -25,3 +25,14 @@ else
   echo "   Install: brew install gitleaks"
   echo "   CI still enforces secret scanning on every push."
 fi
+
+# #1033: block commits that touch generated files without matching generator output.
+if git diff --cached --name-only --diff-filter=ACMR | grep -qE '^sdk/src/generated/'; then
+  echo "🧬 Verifying generated types..."
+  if ! node scripts/check-generated-types.mjs; then
+    echo "❌ Generated files must not be edited by hand."
+    echo "   Update sdk/src/generated/spec.snapshot.json, then run:"
+    echo "     node scripts/check-generated-types.mjs --update"
+    exit 1
+  fi
+fi

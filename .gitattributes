@@ -7,3 +7,6 @@
 
 # YAML
 *.yml linguist-detectable=true
+
+# Generated files (#1033): collapsed in diffs, verified by scripts/check-generated-types.mjs
+sdk/src/generated/types.ts linguist-generated=true
