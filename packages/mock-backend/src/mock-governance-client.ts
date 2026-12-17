@@ -1,6 +1,7 @@
 import type {
   CreateProposalPayload,
   GovernanceClient,
+  ParameterChange,
   Proposal,
   ProposalStatus,
   ProtocolParameters,
@@ -17,8 +18,87 @@ function fakeTxHash(): string {
   ).join('');
 }
 
+/**
+ * Rejects seed proposals whose IDs cannot be stored and compared exactly.
+ * Duplicates are rejected rather than silently dropped by the Map.
+ */
+function assertValidSeedIds(proposals: Proposal[]): void {
+  const seen = new Set<number>();
+  for (const p of proposals) {
+    if (!Number.isSafeInteger(p.id) || p.id < 0) {
+      throw new Error(`Invalid proposal id ${p.id}: seed ids must be safe non-negative integers`);
+    }
+    if (seen.has(p.id)) {
+      throw new Error(`Duplicate proposal id ${p.id} in seed proposals`);
+    }
+    seen.add(p.id);
+  }
+}
+
+/** Next free proposal ID. Throws instead of returning an ID that is not a safe integer. */
+function nextProposalId(existing: number[]): number {
+  const next = Math.max(0, ...existing) + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error('Proposal id space exhausted: the next id is not a safe integer');
+  }
+  return next;
+}
+
 function delay(ms = 80): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Parameter names a passed proposal may change, mapped to the scalar
+ * ProtocolParameters field they set. Any other parameter name is rejected
+ * when the proposal executes; nothing is applied in that case.
+ */
+const SUPPORTED_PARAMETER_FIELDS = {
+  fee_rate_bps: 'feeRateBps',
+  max_discount_rate_bps: 'maxDiscountRateBps',
+  min_proposal_iln: 'minProposalILN',
+} as const;
+
+type SupportedParameterName = keyof typeof SUPPORTED_PARAMETER_FIELDS;
+type ScalarParameterField = (typeof SUPPORTED_PARAMETER_FIELDS)[SupportedParameterName];
+
+function isSupportedParameter(name: string): name is SupportedParameterName {
+  return Object.prototype.hasOwnProperty.call(SUPPORTED_PARAMETER_FIELDS, name);
+}
+
+/**
+ * Builds the protocol-parameter updates for a proposal without applying them.
+ * Throws on the first unsupported name or malformed value, so the caller can
+ * apply all changes or none.
+ */
+function planParameterUpdates(
+  proposalId: number,
+  changes: ParameterChange[] | undefined
+): Partial<Record<ScalarParameterField, number>> {
+  const updates: Partial<Record<ScalarParameterField, number>> = {};
+  for (const change of changes ?? []) {
+    if (!isSupportedParameter(change.parameter)) {
+      throw new Error(
+        `Proposal ${proposalId} has unsupported parameter change "${change.parameter}"`
+      );
+    }
+    const trimmed = change.newValue.trim();
+    const value = Number(trimmed);
+    if (!/^\d+$/.test(trimmed) || !Number.isSafeInteger(value)) {
+      throw new Error(
+        `Proposal ${proposalId} has invalid value "${change.newValue}" for "${change.parameter}"`
+      );
+    }
+    updates[SUPPORTED_PARAMETER_FIELDS[change.parameter]] = value;
+  }
+  return updates;
+}
+
+function copyProtocolParameters(params: ProtocolParameters): ProtocolParameters {
+  return {
+    ...params,
+    acceptedTokens: params.acceptedTokens.map((token) => ({ ...token })),
+  };
 }
 
 /**
@@ -31,7 +111,7 @@ function delay(ms = 80): Promise<void> {
 export class MockGovernanceClient implements GovernanceClient {
   private readonly proposals: Map<number, Proposal>;
   private readonly userVotes: Map<number, VoteChoice>;
-  private readonly protocolParams: ProtocolParameters;
+  private protocolParams: ProtocolParameters;
   private readonly votingPower: number;
 
   constructor(options?: {
@@ -41,11 +121,12 @@ export class MockGovernanceClient implements GovernanceClient {
     votingPower?: number;
   }) {
     const seed = options?.proposals ?? SEED_PROPOSALS;
+    assertValidSeedIds(seed);
     this.proposals = new Map(seed.map((p) => [p.id, { ...p }]));
     this.userVotes = new Map();
-    this.protocolParams = options?.protocolParams
-      ? { ...options.protocolParams }
-      : { ...SEED_PROTOCOL_PARAMS };
+    this.protocolParams = copyProtocolParameters(
+      options?.protocolParams ?? SEED_PROTOCOL_PARAMS
+    );
     this.votingPower = options?.votingPower ?? 1_250;
   }
 
@@ -73,7 +154,7 @@ export class MockGovernanceClient implements GovernanceClient {
 
   async fetchProtocolParameters(): Promise<ProtocolParameters> {
     await delay(80);
-    return { ...this.protocolParams };
+    return copyProtocolParameters(this.protocolParams);
   }
 
   // ─── Writes ─────────────────────────────────────────────────────────────────
@@ -113,6 +194,17 @@ export class MockGovernanceClient implements GovernanceClient {
     if (proposal.status !== 'Passed') {
       throw new Error(`Proposal ${proposalId} cannot be executed (status: ${proposal.status})`);
     }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (proposal.executableAfter !== undefined && nowSec < proposal.executableAfter) {
+      throw new Error(
+        `Proposal ${proposalId} is not executable until ${proposal.executableAfter}`
+      );
+    }
+
+    // Validate every change before touching state, so a failing proposal
+    // leaves both its status and the parameters unchanged.
+    const updates = planParameterUpdates(proposalId, proposal.parameterChanges);
+    this.protocolParams = { ...this.protocolParams, ...updates };
 
     proposal.status = 'Executed' as ProposalStatus;
     this.proposals.set(proposalId, proposal);
@@ -126,7 +218,7 @@ export class MockGovernanceClient implements GovernanceClient {
     await delay(300);
 
     const nowSec = Math.floor(Date.now() / 1000);
-    const newId = Math.max(...this.proposals.keys(), 0) + 1;
+    const newId = nextProposalId([...this.proposals.keys()]);
 
     const newProposal: Proposal = {
       id: newId,
