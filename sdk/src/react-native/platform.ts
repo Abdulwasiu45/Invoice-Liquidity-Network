@@ -1,3 +1,4 @@
+import { UnsupportedEnvironmentError } from '../errors';
 export type PlatformType = 'react-native' | 'browser' | 'node' | 'unknown';
 
 export interface PlatformAdapter {
@@ -116,7 +117,7 @@ export function getPlatformAdapter(): PlatformAdapter {
     getEnv: getEnvValue,
     getStorage: resolveStorage,
     openURL: async (_url: string) => {
-      throw new Error('openURL is not available on this platform');
+      throw new UnsupportedEnvironmentError('openURL is not available on this platform');
     },
     getInitialURL: async () => null,
     addURLListener: () => () => {},

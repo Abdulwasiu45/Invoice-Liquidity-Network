@@ -1,3 +1,4 @@
+import { InvalidStateError, NotFoundError } from './errors';
 import { createLogger } from './logger';
 import type { ILNEventEmitter } from './event-emitter';
 import { AnalyticsSDK } from './analytics';
@@ -34,7 +35,7 @@ export class PluginRegistry {
 
   async register(plugin: ILNPlugin, config?: Record<string, unknown>): Promise<void> {
     if (this.plugins.has(plugin.name)) {
-      throw new Error(`Plugin "${plugin.name}" is already registered.`);
+      throw new InvalidStateError(`Plugin "${plugin.name}" is already registered.`);
     }
 
     const ctx: PluginContext = {
@@ -53,7 +54,7 @@ export class PluginRegistry {
   async unregister(name: string): Promise<void> {
     const entry = this.plugins.get(name);
     if (!entry) {
-      throw new Error(`Plugin "${name}" is not registered.`);
+      throw new NotFoundError(`Plugin "${name}" is not registered.`);
     }
     await entry.plugin.destroy?.();
     this.plugins.delete(name);
@@ -302,7 +303,7 @@ export class AnalyticsPluginLoader {
   async unload(pluginId: string): Promise<void> {
     const state = this.plugins.get(pluginId);
     if (!state) {
-      throw new Error(`Plugin "${pluginId}" is not loaded`);
+      throw new InvalidStateError(`Plugin "${pluginId}" is not loaded`);
     }
     try {
       await state.plugin.destroy?.();
@@ -331,11 +332,11 @@ export class AnalyticsPluginLoader {
   async computeMetric(pluginId: string, metricId: string): Promise<number | bigint | string> {
     const state = this.plugins.get(pluginId);
     if (!state || !state.enabled) {
-      throw new Error(`Plugin "${pluginId}" is not loaded`);
+      throw new InvalidStateError(`Plugin "${pluginId}" is not loaded`);
     }
     const metric = state.plugin.metrics.find((m) => m.id === metricId);
     if (!metric) {
-      throw new Error(`Metric "${metricId}" not found in plugin "${pluginId}"`);
+      throw new NotFoundError(`Metric "${metricId}" not found in plugin "${pluginId}"`);
     }
 
     const cache = this.contextCache.get(pluginId) ?? new Map();
@@ -373,11 +374,11 @@ export class AnalyticsPluginLoader {
   async renderWidget(pluginId: string, widgetId: string): Promise<WidgetRenderResult> {
     const state = this.plugins.get(pluginId);
     if (!state || !state.enabled) {
-      throw new Error(`Plugin "${pluginId}" is not loaded`);
+      throw new InvalidStateError(`Plugin "${pluginId}" is not loaded`);
     }
     const widget = state.plugin.widgets.find((w) => w.id === widgetId);
     if (!widget) {
-      throw new Error(`Widget "${widgetId}" not found in plugin "${pluginId}"`);
+      throw new NotFoundError(`Widget "${widgetId}" not found in plugin "${pluginId}"`);
     }
 
     const cache = this.contextCache.get(pluginId) ?? new Map();

@@ -1,3 +1,4 @@
+import { NetworkError } from './errors';
 /**
  * A minimally-parsed Soroban RPC/Horizon contract event as delivered over
  * the raw SSE stream — before any invoice-domain decoding. Distinct from
@@ -73,7 +74,7 @@ export class SSEStream {
       })
       .then(async (res) => {
         if (!res.ok || !res.body) {
-          throw new Error(`SSE stream failed: HTTP ${res.status}`);
+          throw new NetworkError(`SSE stream failed: HTTP ${res.status}`);
         }
 
         const reader = res.body.getReader();

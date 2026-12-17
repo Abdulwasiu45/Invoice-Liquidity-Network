@@ -1,3 +1,4 @@
+import { NetworkError, ValidationError } from './errors';
 /**
  * Notification triggers supported by the ILN notification service.
  *
@@ -136,15 +137,15 @@ export function createInvoiceNotification(
   event: InvoiceNotificationEvent
 ): InvoiceNotificationRecord {
   if (!event || !event.invoice || !Number.isSafeInteger(event.invoice.id)) {
-    throw new Error('A notification event with a valid invoice id is required');
+    throw new ValidationError('A notification event with a valid invoice id is required');
   }
   if (!EVENT_LABELS[event.type]) {
-    throw new Error(`Unsupported invoice notification event type: ${String(event.type)}`);
+    throw new ValidationError(`Unsupported invoice notification event type: ${String(event.type)}`);
   }
 
   const trigger = event.trigger ?? EVENT_TO_NOTIFICATION_TRIGGER[event.type];
   if (!isValidTrigger(trigger)) {
-    throw new Error(`Unsupported notification trigger: ${String(trigger)}`);
+    throw new ValidationError(`Unsupported notification trigger: ${String(trigger)}`);
   }
 
   const invoice = event.invoice;
@@ -372,7 +373,7 @@ export class NotificationsClient {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to subscribe email: ${await response.text()}`);
+      throw new NetworkError(`Failed to subscribe email: ${await response.text()}`);
     }
 
     const data = await response.json();
@@ -405,7 +406,7 @@ export class NotificationsClient {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to subscribe webhook: ${await response.text()}`);
+      throw new NetworkError(`Failed to subscribe webhook: ${await response.text()}`);
     }
 
     const data = await response.json();
@@ -421,7 +422,7 @@ export class NotificationsClient {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to unsubscribe: ${await response.text()}`);
+      throw new NetworkError(`Failed to unsubscribe: ${await response.text()}`);
     }
   }
 
@@ -433,7 +434,7 @@ export class NotificationsClient {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to list subscriptions: ${await response.text()}`);
+      throw new NetworkError(`Failed to list subscriptions: ${await response.text()}`);
     }
 
     const data = await response.json();
@@ -449,7 +450,7 @@ export class NotificationsClient {
     });
 
     if (!response.ok) {
-      throw new Error(`Failed to test webhook: ${await response.text()}`);
+      throw new NetworkError(`Failed to test webhook: ${await response.text()}`);
     }
 
     return await response.json();
@@ -457,7 +458,7 @@ export class NotificationsClient {
 
   private assertTriggers(triggers: NotificationTrigger[]): void {
     if (!Array.isArray(triggers) || triggers.some((trigger) => !isValidTrigger(trigger))) {
-      throw new Error(`triggers must be one of: ${ALL_NOTIFICATION_TRIGGERS.join(', ')}`);
+      throw new ValidationError(`triggers must be one of: ${ALL_NOTIFICATION_TRIGGERS.join(', ')}`);
     }
   }
 }

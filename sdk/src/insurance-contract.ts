@@ -1,3 +1,4 @@
+import { SimulationError, TransactionFailedError } from './errors';
 import {
   nativeToScVal,
   rpc,
@@ -86,7 +87,7 @@ export class InsurancePoolClient {
       result?: { retval?: xdr.ScVal };
     };
     if (simulation.error) {
-      throw new Error(`Simulation failed for ${method}: ${String(simulation.error)}`);
+      throw new SimulationError(`Simulation failed for ${method}: ${String(simulation.error)}`);
     }
     return simulation;
   }
@@ -94,7 +95,7 @@ export class InsurancePoolClient {
   private extractRetval(simulation: unknown): unknown {
     const sim = simulation as { result?: { retval?: xdr.ScVal } };
     if (!sim.result?.retval) {
-      throw new Error('RPC simulation did not return a contract result.');
+      throw new SimulationError('RPC simulation did not return a contract result.');
     }
     return scValToNative(sim.result.retval as xdr.ScVal);
   }
@@ -110,12 +111,12 @@ export class InsurancePoolClient {
       return (value as { Ok: unknown }).Ok;
     }
     if ('err' in value) {
-      throw new Error(
+      throw new TransactionFailedError(
         `Contract rejected ${method}: ${JSON.stringify((value as { err: unknown }).err)}`
       );
     }
     if ('Err' in value) {
-      throw new Error(
+      throw new TransactionFailedError(
         `Contract rejected ${method}: ${JSON.stringify((value as { Err: unknown }).Err)}`
       );
     }
