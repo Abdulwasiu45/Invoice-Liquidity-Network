@@ -178,6 +178,14 @@ export interface RpcServerLike {
 export interface ILNSdkConfig {
   contractId: string;
   rpcUrl: string;
+  /**
+   * Additional Soroban RPC endpoints, in priority order after `rpcUrl`.
+   * When present the SDK scores each endpoint's latency and error rate and
+   * fails over automatically. Ignored when a custom `server` is supplied.
+   */
+  rpcUrls?: ReadonlyArray<string | import('./rpc-failover').RpcEndpointConfig>;
+  /** Tuning for multi-endpoint failover (thresholds, cooldown, hooks). */
+  rpcFailover?: import('./rpc-failover').RpcFailoverOptions;
   networkPassphrase: string;
   signer?: TransactionSigner;
   server?: RpcServerLike;
