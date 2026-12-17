@@ -12,6 +12,7 @@ export * from './signers';
 export * from './types';
 export * from './timeouts';
 export * from './backoff';
+export * from './rpc-failover';
 export { ContractError } from './generated/types';
 export * from './notifications';
 export * from './analytics';

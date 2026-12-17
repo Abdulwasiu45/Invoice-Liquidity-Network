@@ -9,6 +9,7 @@ import {
   nativeToScVal,
   xdr,
 } from '@stellar/stellar-sdk';
+import { FailoverRpcServer, normalizeRpcEndpoints, type RpcEndpointHealth } from './rpc-failover';
 import { createLogger } from './logger';
 import type { Unsubscribe } from './state';
 import { track } from './usage-analytics';
@@ -139,6 +140,7 @@ export class ILNSdk {
   private readonly networkPassphrase: string;
   private readonly server: RpcServerLike;
   private readonly rpcUrl: string;
+  private readonly failover?: FailoverRpcServer;
   private readonly signer?: TransactionSigner;
   private readonly requestTimeouts: RequestTimeouts;
   private protocolConfigCache: { expiresAt: number; value: ProtocolConfig } | null = null;
@@ -157,8 +159,18 @@ export class ILNSdk {
   constructor(config: ILNSdkConfig) {
     this.contractId = config.contractId;
     this.networkPassphrase = config.networkPassphrase;
-    this.server = config.server ?? new rpc.Server(config.rpcUrl);
     this.rpcUrl = config.rpcUrl;
+    if (config.server) {
+      this.server = config.server;
+    } else if (config.rpcUrls && config.rpcUrls.length > 0) {
+      this.failover = new FailoverRpcServer(
+        normalizeRpcEndpoints(config.rpcUrl, config.rpcUrls),
+        config.rpcFailover
+      );
+      this.server = this.failover;
+    } else {
+      this.server = new rpc.Server(config.rpcUrl);
+    }
     this.signer = config.signer;
     this.requestTimeouts = resolveRequestTimeouts(config);
     this.analyticsNetwork = config.networkPassphrase.includes('Test SDF Network')
@@ -184,6 +196,14 @@ export class ILNSdk {
         this.logger.warn(verification.warningMessage);
       }
     }
+  }
+
+  /**
+   * Per-endpoint RPC health (score, latency, error rate, circuit state) when
+   * multi-endpoint failover is configured; empty otherwise.
+   */
+  public getRpcHealth(): RpcEndpointHealth[] {
+    return this.failover?.getHealth() ?? [];
   }
 
   /**
@@ -719,7 +739,7 @@ export class ILNSdk {
    */
   subscribeToInvoice(id: bigint | string, callback: EventCallback): Unsubscribe {
     const invoiceId = String(id);
-    const base = this.rpcUrl.replace(/\/$/, '');
+    const base = (this.failover?.activeUrl ?? this.rpcUrl).replace(/\/$/, '');
     const url = `${base}/contracts/${this.contractId}/events?limit=200&order=asc`;
 
     const handle = openSSE(
@@ -763,7 +783,7 @@ export class ILNSdk {
    * ```
    */
   subscribeToAddress(address: string, callback: EventCallback): Unsubscribe {
-    const base = this.rpcUrl.replace(/\/$/, '');
+    const base = (this.failover?.activeUrl ?? this.rpcUrl).replace(/\/$/, '');
     const url = `${base}/contracts/${this.contractId}/events?limit=200&order=asc`;
 
     const handle = openSSE(
