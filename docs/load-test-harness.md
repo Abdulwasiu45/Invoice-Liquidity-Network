@@ -161,6 +161,31 @@ CI expectation: `load-test-notifications-10x-summary.json` must exist after `nod
 - `load-test-report.md` and `load-test-results.json` (from `ts` harness) and `load-test-notifications-10x-summary.json` (from `js` simulation) are uploaded as artifacts for 14-day retention.
 - The human-readable ceiling box at the top of `load-test-report.md` must contain: measured peak RPS, 10× target, validated ceiling RPS+VUs, bottleneck name, and `failure mode` paragraph — reviewer checks this before merging the backoff work.
 
+### Delivery semantics (#1512)
+
+The harness is a load generator, not a delivery client. Verified behaviour:
+
+- **Retries:** none. Every request is a single attempt; a failed request is never re-sent.
+- **Retry-After:** recorded (seconds, on 429/503 only; HTTP-date values are ignored) and
+  reported as `delivery.maxRetryAfterSec`, but not obeyed.
+- **Duplicates:** subscribe calls use fresh random addresses/destinations, so 409 is not
+  expected; any 409 is counted as `delivery.duplicates` rather than an unexplained error.
+- **Provider quotas:** `429` responses are counted per request (all error strings, not just
+  the first bucket) and drive the `provider_rate_limits` bottleneck above 5 %.
+- **Timeouts:** counted as `delivery.timeouts` — the outcome is *unknown* (the service may
+  have delivered after the client aborted), so they are not evidence of non-delivery.
+
+`load-test-notifications-10x-summary.json` now includes `generatedAt`, `totalRequests`
+and a `delivery` object (accepted / rateLimited / duplicates / retryableServerErrors /
+serverErrors / clientErrors / timeouts / networkErrors / maxRetryAfterSec; buckets sum to
+`total`). A failure to write the summary now fails the run. Unknown flags and non-positive
+or non-numeric `--duration`/`--concurrency` are rejected rather than silently running the
+default smoke profile.
+
+**Residual risk:** this does not exercise the notifications service's own retry/backoff or
+de-duplication (`notifications/src/delivery.ts`), nor real Resend/Twilio quotas — those need
+a staging run with provider sandboxes and a maintainer decision on quota targets.
+
 ---
 
 ## Realistic Mainnet Traffic Shape — Issue #1091
