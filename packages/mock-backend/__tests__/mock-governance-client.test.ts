@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MockGovernanceClient } from '../src/mock-governance-client.js';
 import { CAROL } from '../src/seed.js';
+import type { Proposal } from '../src/types.js';
 
 function makeClient() {
   return new MockGovernanceClient();
@@ -89,18 +90,156 @@ describe('MockGovernanceClient — castVote', () => {
   });
 });
 
+function proposalFixture(overrides: Partial<Proposal> & { id: number }): Proposal {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    title: 'Fixture',
+    description: 'Fixture proposal',
+    type: 'ParameterUpdate',
+    status: 'Passed',
+    proposer: CAROL,
+    createdAt: now - 1_000,
+    votingStartsAt: now - 1_000,
+    votingEndsAt: now - 500,
+    votesFor: 0,
+    votesAgainst: 0,
+    votesAbstain: 0,
+    quorumRequired: 100_000,
+    ...overrides,
+  };
+}
+
 describe('MockGovernanceClient — executeProposal', () => {
-  it('executeProposal transitions Passed → Executed', async () => {
-    const client = makeClient();
-    // Proposal 3 is Passed
-    await client.executeProposal(3, CAROL);
-    const proposal = await client.fetchProposal(3);
-    expect(proposal!.status).toBe('Executed');
+  it('applies a supported parameter change and marks the proposal Executed', async () => {
+    const client = new MockGovernanceClient({
+      proposals: [
+        proposalFixture({
+          id: 10,
+          parameterChanges: [{ parameter: 'fee_rate_bps', currentValue: '50', newValue: '75' }],
+        }),
+      ],
+    });
+    expect((await client.fetchProtocolParameters()).feeRateBps).toBe(50);
+
+    await client.executeProposal(10, CAROL);
+
+    expect((await client.fetchProtocolParameters()).feeRateBps).toBe(75);
+    expect((await client.fetchProposal(10))!.status).toBe('Executed');
   });
 
-  it('executeProposal rejects non-Passed proposal', async () => {
+  it('applies several supported changes in one proposal together', async () => {
+    const client = new MockGovernanceClient({
+      proposals: [
+        proposalFixture({
+          id: 11,
+          parameterChanges: [
+            { parameter: 'fee_rate_bps', currentValue: '50', newValue: '60' },
+            { parameter: 'max_discount_rate_bps', currentValue: '500', newValue: '900' },
+            { parameter: 'min_proposal_iln', currentValue: '500', newValue: '600' },
+          ],
+        }),
+      ],
+    });
+
+    await client.executeProposal(11, CAROL);
+
+    const params = await client.fetchProtocolParameters();
+    expect(params.feeRateBps).toBe(60);
+    expect(params.maxDiscountRateBps).toBe(900);
+    expect(params.minProposalILN).toBe(600);
+  });
+
+  it('leaves parameters unchanged when the proposal is not Passed', async () => {
+    const client = new MockGovernanceClient({
+      proposals: [
+        proposalFixture({
+          id: 12,
+          status: 'Active',
+          parameterChanges: [{ parameter: 'fee_rate_bps', currentValue: '50', newValue: '75' }],
+        }),
+      ],
+    });
+
+    await expect(client.executeProposal(12, CAROL)).rejects.toThrow(/cannot be executed/);
+
+    expect((await client.fetchProtocolParameters()).feeRateBps).toBe(50);
+    expect((await client.fetchProposal(12))!.status).toBe('Active');
+  });
+
+  it('leaves parameters unchanged when the proposal is not yet executable', async () => {
+    const future = Math.floor(Date.now() / 1000) + 3_600;
+    const client = new MockGovernanceClient({
+      proposals: [
+        proposalFixture({
+          id: 13,
+          executableAfter: future,
+          parameterChanges: [{ parameter: 'fee_rate_bps', currentValue: '50', newValue: '75' }],
+        }),
+      ],
+    });
+
+    await expect(client.executeProposal(13, CAROL)).rejects.toThrow(/not executable until/);
+
+    expect((await client.fetchProtocolParameters()).feeRateBps).toBe(50);
+    expect((await client.fetchProposal(13))!.status).toBe('Passed');
+  });
+
+  it('applies none of the changes when one change is unsupported', async () => {
+    const client = new MockGovernanceClient({
+      proposals: [
+        proposalFixture({
+          id: 14,
+          parameterChanges: [
+            { parameter: 'fee_rate_bps', currentValue: '50', newValue: '75' },
+            { parameter: 'accepted_tokens', currentValue: '[USDC]', newValue: '[USDC, EURC]' },
+          ],
+        }),
+      ],
+    });
+
+    await expect(client.executeProposal(14, CAROL)).rejects.toThrow(
+      /unsupported parameter change "accepted_tokens"/
+    );
+
+    expect((await client.fetchProtocolParameters()).feeRateBps).toBe(50);
+    expect((await client.fetchProposal(14))!.status).toBe('Passed');
+  });
+
+  it('rejects a supported parameter with a non-integer value without changing state', async () => {
+    const client = new MockGovernanceClient({
+      proposals: [
+        proposalFixture({
+          id: 15,
+          parameterChanges: [{ parameter: 'fee_rate_bps', currentValue: '50', newValue: '12.5' }],
+        }),
+      ],
+    });
+
+    await expect(client.executeProposal(15, CAROL)).rejects.toThrow(/invalid value "12.5"/);
+
+    expect((await client.fetchProtocolParameters()).feeRateBps).toBe(50);
+    expect((await client.fetchProposal(15))!.status).toBe('Passed');
+  });
+
+  it('surfaces the unsupported seed change on proposal 3 instead of applying it', async () => {
     const client = makeClient();
-    await expect(client.executeProposal(1, CAROL)).rejects.toThrow(/cannot be executed/);
+    await expect(client.executeProposal(3, CAROL)).rejects.toThrow(
+      /unsupported parameter change "accepted_tokens"/
+    );
+    expect((await client.fetchProposal(3))!.status).toBe('Passed');
+  });
+
+  it('returns a defensive snapshot of protocol parameters', async () => {
+    const client = makeClient();
+    const snapshot = await client.fetchProtocolParameters();
+    snapshot.feeRateBps = 9_999;
+    snapshot.acceptedTokens[0]!.symbol = 'HACK';
+    snapshot.acceptedTokens.push({ address: 'X', name: 'X', symbol: 'X' });
+
+    const fresh = await client.fetchProtocolParameters();
+    expect(fresh.feeRateBps).not.toBe(9_999);
+    expect(fresh.acceptedTokens[0]!.symbol).not.toBe('HACK');
+    expect(fresh.acceptedTokens.some((t) => t.symbol === 'X')).toBe(false);
   });
 });
 
@@ -129,5 +268,73 @@ describe('MockGovernanceClient — createProposal', () => {
     expect(found).not.toBeNull();
     expect(found!.status).toBe('Active');
     expect(found!.proposer).toBe(CAROL);
+  });
+});
+
+describe('MockGovernanceClient — proposal id allocation', () => {
+  function seedProposal(id: number): Proposal {
+    return {
+      id,
+      title: `Seed ${id}`,
+      description: 'Seed proposal',
+      type: 'TextProposal',
+      status: 'Active',
+      proposer: CAROL,
+      createdAt: 1,
+      votingStartsAt: 1,
+      votingEndsAt: 2,
+      votesFor: 0,
+      votesAgainst: 0,
+      votesAbstain: 0,
+      quorumRequired: 100_000,
+    };
+  }
+
+  const create = (client: MockGovernanceClient) =>
+    client.createProposal({ title: 'New', description: 'New', type: 'TextProposal' }, CAROL);
+
+  it('an empty seed starts allocating at 1', async () => {
+    const client = new MockGovernanceClient({ proposals: [] });
+    expect((await create(client)).proposalId).toBe(1);
+  });
+
+  it('allocates the next id after sparse safe seed ids', async () => {
+    const client = new MockGovernanceClient({ proposals: [seedProposal(3), seedProposal(100)] });
+    const { proposalId } = await create(client);
+    expect(proposalId).toBe(101);
+    expect(await client.fetchProposal(101)).not.toBeNull();
+  });
+
+  it('gives every created proposal a distinct id', async () => {
+    const client = new MockGovernanceClient({ proposals: [seedProposal(7)] });
+    const ids = [await create(client), await create(client), await create(client)].map(
+      (r) => r.proposalId
+    );
+    expect(new Set(ids).size).toBe(3);
+    expect(ids).toEqual([8, 9, 10]);
+  });
+
+  it('rejects duplicate seed ids instead of silently dropping one', () => {
+    expect(
+      () => new MockGovernanceClient({ proposals: [seedProposal(2), seedProposal(2)] })
+    ).toThrow(/Duplicate proposal id 2/);
+  });
+
+  it('rejects unsafe and negative seed ids', () => {
+    expect(
+      () => new MockGovernanceClient({ proposals: [seedProposal(Number.MAX_SAFE_INTEGER + 2)] })
+    ).toThrow(/Invalid proposal id/);
+    expect(() => new MockGovernanceClient({ proposals: [seedProposal(-1)] })).toThrow(
+      /Invalid proposal id -1/
+    );
+  });
+
+  it('fails clearly when the next id would not be a safe integer, without changing state', async () => {
+    const client = new MockGovernanceClient({
+      proposals: [seedProposal(Number.MAX_SAFE_INTEGER)],
+    });
+    await expect(create(client)).rejects.toThrow(/id space exhausted/);
+    const proposals = await client.fetchProposals();
+    expect(proposals.map((p) => p.id)).toEqual([Number.MAX_SAFE_INTEGER]);
   });
 });
