@@ -1,15 +1,5 @@
 import { createLogger } from './logger';
-import {
-  ILNError,
-  NetworkError,
-  ValidationError,
-  WalletNotConnectedError,
-  InsufficientBalanceError,
-  InvalidDiscountRateError,
-  TokenMismatchError,
-  PayerReputationTooLowError,
-  GenericContractError,
-} from './errors';
+import { GenericContractError, ILNError, InsufficientBalanceError, InvalidDiscountRateError, InvalidStateError, NetworkError, PayerReputationTooLowError, TokenMismatchError, ValidationError, WalletNotConnectedError } from './errors';
 import { TimeoutError } from './timeouts';
 
 const logger = createLogger('recovery');
@@ -99,7 +89,7 @@ export async function withRetry<T>(
     }
   }
 
-  throw new Error('withRetry: unexpected exit');
+  throw new InvalidStateError('withRetry: unexpected exit');
 }
 
 export class CircuitOpenError extends ILNError {

@@ -67,17 +67,7 @@ import { ILNEventEmitter } from './event-emitter';
 export type EventCallback = (event: RawContractEvent) => void | Promise<void>;
 
 import { checkCompatibility } from './compatibility';
-import {
-  GenericContractError,
-  parseContractError,
-  InsufficientBalanceError,
-  NetworkError,
-  TransactionFailedError,
-  ValidationError,
-  WalletNotConnectedError,
-  ILNError,
-  SimulationPreparedXdrMismatchError,
-} from './errors';
+import { ContractResponseError, GenericContractError, ILNError, InsufficientBalanceError, NetworkError, SimulationError, SimulationPreparedXdrMismatchError, TransactionFailedError, ValidationError, WalletNotConnectedError, parseContractError } from './errors';
 import {
   OfflineManager,
   OfflineQueuedError,
@@ -624,7 +614,7 @@ export class ILNSdk {
 
     const simResult = simulation as { minResourceFee?: number; error?: unknown };
     if (simResult.error) {
-      throw new Error(`Fee estimation failed: ${String(simResult.error)}`);
+      throw new SimulationError(`Fee estimation failed: ${String(simResult.error)}`);
     }
 
     return BigInt(simResult?.minResourceFee ?? BASE_FEE);
@@ -689,7 +679,7 @@ export class ILNSdk {
     const typedSimulation = simulation as SimulationLike;
     if (typedSimulation.error) {
       const error = typedSimulation.error;
-      throw new Error(`Batch simulation failed: ${error ? String(error) : 'Unknown RPC error.'}`);
+      throw new SimulationError(`Batch simulation failed: ${error ? String(error) : 'Unknown RPC error.'}`);
     }
   }
 
@@ -1130,7 +1120,7 @@ export class ILNSdk {
     const native = scValToNative(result) as unknown;
     if (typeof native === 'number') return native;
     if (typeof native === 'bigint') return Number(native);
-    throw new Error('Unexpected reputation result type');
+    throw new ContractResponseError('Unexpected reputation result type');
   }
 
   /**
@@ -1841,7 +1831,7 @@ export class ILNSdk {
 
   private parseProtocolConfig(value: unknown): ProtocolConfig {
     if (!value || typeof value !== 'object') {
-      throw new Error('Contract returned an invalid protocol config payload.');
+      throw new ContractResponseError('Contract returned an invalid protocol config payload.');
     }
 
     const config = value as Record<string, unknown>;
@@ -1899,7 +1889,7 @@ export class ILNSdk {
       }
     }
 
-    throw new Error(`Protocol config is missing ${keys[0]}.`);
+    throw new ContractResponseError(`Protocol config is missing ${keys[0]}.`);
   }
 
   private optionalNumber(config: Record<string, unknown>, ...keys: string[]): number | undefined {
@@ -1917,13 +1907,13 @@ export class ILNSdk {
 
     if (typedSimulation.error) {
       const error = typedSimulation.error;
-      throw new Error(
+      throw new SimulationError(
         `Simulation failed for ${method}: ${error ? String(error) : 'Unknown RPC error.'}`
       );
     }
 
     if (!typedSimulation.result?.retval) {
-      throw new Error(`Simulation for ${method} did not return a contract result.`);
+      throw new SimulationError(`Simulation for ${method} did not return a contract result.`);
     }
 
     return typedSimulation.result.retval;
@@ -1994,7 +1984,7 @@ export class ILNSdk {
       return BigInt(value);
     }
 
-    throw new Error(`Expected bigint-compatible value but received ${typeof value}.`);
+    throw new ContractResponseError(`Expected bigint-compatible value but received ${typeof value}.`);
   }
 
   private toNumberValue(value: unknown, field: string): number {
@@ -2005,7 +1995,7 @@ export class ILNSdk {
       return Number(value);
     }
 
-    throw new Error(`Expected numeric ${field} value but received ${typeof value}.`);
+    throw new ContractResponseError(`Expected numeric ${field} value but received ${typeof value}.`);
   }
 
   private toStringValue(value: unknown, field: string): string {
@@ -2013,7 +2003,7 @@ export class ILNSdk {
       return value;
     }
 
-    throw new Error(`Expected string ${field} value but received ${typeof value}.`);
+    throw new ContractResponseError(`Expected string ${field} value but received ${typeof value}.`);
   }
 
   private parseStatus(value: unknown): InvoiceState {
@@ -2028,7 +2018,7 @@ export class ILNSdk {
       }
     }
 
-    throw new Error('Unable to parse invoice status from contract response.');
+    throw new ContractResponseError('Unable to parse invoice status from contract response.');
   }
 
   private normalizeStatus(value: string): InvoiceState {
@@ -2041,7 +2031,7 @@ export class ILNSdk {
       case 'Defaulted':
         return normalized;
       default:
-        throw new Error(`Unknown invoice status "${value}".`);
+        throw new ContractResponseError(`Unknown invoice status "${value}".`);
     }
   }
 

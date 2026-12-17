@@ -1,3 +1,4 @@
+import { ValidationError } from './errors';
 /**
  * Reactive state management for the ILN SDK.
  *
@@ -181,7 +182,7 @@ export function createStateStore<T>(
 
     patch(partial: Partial<T>): void {
       if (typeof current !== 'object' || current === null) {
-        throw new TypeError('patch() can only be used with object states');
+        throw new ValidationError('patch() can only be used with object states');
       }
       store.setState({ ...current, ...partial });
     },

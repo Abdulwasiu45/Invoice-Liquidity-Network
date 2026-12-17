@@ -4,6 +4,7 @@
  * Provides offline detection, transaction queuing, and auto-submit on reconnect.
  */
 
+import { ILNError, InvalidStateError, NotFoundError } from './errors';
 import { createLogger } from './logger';
 
 const logger = createLogger('offline');
@@ -58,11 +59,17 @@ export type SubmitCallback = (item: OfflineQueueItem) => Promise<boolean>;
  * to the user — the operation will be retried automatically when connectivity
  * is restored.
  */
-export class OfflineQueuedError extends Error {
+export class OfflineQueuedError extends ILNError {
   public readonly item: OfflineQueueItem;
 
   constructor(item: OfflineQueueItem) {
-    super(`Operation "${item.operation}" queued for submission when back online (id: ${item.id})`);
+    super(
+      `Operation "${item.operation}" queued for submission when back online (id: ${item.id})`,
+      'OFFLINE_QUEUED',
+      'The operation was stored and will be submitted automatically when connectivity returns. Track it via the offline manager using `error.item.id`.',
+      { retryable: false, context: { itemId: item.id, operation: item.operation } }
+    );
+    Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'OfflineQueuedError';
     this.item = item;
   }
@@ -146,7 +153,7 @@ export class OfflineManager {
    */
   enqueue(operation: string, params: unknown): OfflineQueueItem {
     if (this.queue.length >= this.config.maxQueueSize) {
-      throw new Error(`Queue is full (max ${this.config.maxQueueSize} items)`);
+      throw new InvalidStateError(`Queue is full (max ${this.config.maxQueueSize} items)`);
     }
 
     const item: OfflineQueueItem = {
@@ -211,7 +218,7 @@ export class OfflineManager {
   async retryItem(id: string): Promise<void> {
     const item = this.queue.find((i) => i.id === id && i.status === 'failed');
     if (!item) {
-      throw new Error(`Item ${id} not found or not in failed state`);
+      throw new NotFoundError(`Item ${id} not found or not in failed state`);
     }
 
     item.status = 'pending';

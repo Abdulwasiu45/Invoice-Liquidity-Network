@@ -752,16 +752,16 @@ jobs:
             echo "Contract submodule not initialized, skipping"
           fi
 
-      - name: Regenerate SDK types
-        run: pnpm generate:types || echo "Skipped (no spec.json)"
-
-      - name: Check if types changed
+      # #1033: the previous step ran `pnpm generate:types || echo "Skipped"` and
+      # then `git diff`, which passed vacuously whenever spec.json was absent.
+      # The checker always compares against the committed spec snapshot and, when
+      # the contract spec exists, against the live contract too. It also rejects
+      # hand edits to generated files.
+      - name: Check generated types for drift / manual edits
         run: |
-          if ! git diff --exit-code sdk/src/generated/types.ts; then
-            echo "❌ Generated types are out of sync!"
-            echo "Run: pnpm generate:types"
-            exit 1
-          fi
+          if [ -f backend/target/spec.json ]; then export ILN_REQUIRE_LIVE_SPEC=1; fi
+          pnpm check:generated-types
+          pnpm test:generated-types
 
       - name: Check SDK/deployed-ABI compatibility (issue #1094)
         run: |
@@ -781,7 +781,7 @@ jobs:
               issue_number: context.issue.number,
               owner: context.repo.owner,
               repo: context.repo.repo,
-              body: '🚨 **SDK types are out of sync!** Run `pnpm generate:types` and commit the changes.'
+              body: '🚨 **Generated SDK types are out of sync or were edited by hand.** Update `sdk/src/generated/spec.snapshot.json` if the contract changed, then run `pnpm check:generated-types -- --update` and commit.'
             })
 
   sdk-testnet-integration:

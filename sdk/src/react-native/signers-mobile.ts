@@ -1,3 +1,4 @@
+import { SigningFailedError } from '../errors';
 import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import type { NetworkConfig, SignTransactionOptions, TransactionSigner } from '../types';
 import { buildSigningDeepLink, waitForDeepLinkCallback, buildCallbackUrl } from './deep-links';
@@ -94,7 +95,7 @@ export function createDeepLinkSigner(
       const signedXdr = extractSignedXDRFromCallback(callbackUrlResult);
 
       if (!signedXdr) {
-        throw new Error('No signed transaction returned from wallet');
+        throw new SigningFailedError('No signed transaction returned from wallet');
       }
 
       return signedXdr;

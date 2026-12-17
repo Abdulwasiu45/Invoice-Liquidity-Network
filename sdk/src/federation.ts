@@ -1,3 +1,4 @@
+import { ILNError } from './errors';
 import { Federation } from '@stellar/stellar-sdk';
 
 const DEFAULT_FEDERATION_BASE_URL = 'https://federation.iln.finance';
@@ -20,9 +21,15 @@ export interface FederationRecord {
 /**
  * Error thrown when federation address resolution fails.
  */
-export class FederationResolutionError extends Error {
+export class FederationResolutionError extends ILNError {
   constructor(message: string) {
-    super(message);
+    super(
+      message,
+      'FEDERATION_RESOLUTION_FAILED',
+      'Verify the federation address (name*domain) and that the domain publishes a reachable stellar.toml FEDERATION_SERVER.',
+      { retryable: false }
+    );
+    Object.setPrototypeOf(this, new.target.prototype);
     this.name = 'FederationResolutionError';
   }
 }
