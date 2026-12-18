@@ -309,7 +309,20 @@
 
     <script>
       const CONTRACT_ID = 'CCPASLHKRFBMVV5PZG3LKDGKFEDXZMB5U7DK42CVLUVWCMUCSRPVBIMO';
-      const STELLAR_EXPERT = 'https://stellar.expert/explorer/testnet';
+      const STELLAR_EXPERT_BASES = {
+        testnet: 'https://stellar.expert/explorer/testnet',
+        mainnet: 'https://stellar.expert/explorer/public',
+        public: 'https://stellar.expert/explorer/public',
+      };
+
+      function stellarExpertBase() {
+        const net = new URLSearchParams(location.search).get('network');
+        if (net) return STELLAR_EXPERT_BASES[net] ?? null;
+        const url = base();
+        if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(url)) return null;
+        if (url === 'https://indexer.iln.finance' || /testnet/i.test(url)) return STELLAR_EXPERT_BASES.testnet;
+        return null;
+      }
       const STROOPS = 10_000_000n;
 
       function base() {
@@ -322,11 +335,11 @@
         document.getElementById('loading').style.display = v ? 'block' : 'none';
       }
 
-      function stroops(s) {
+      function stroops(s, decimals = 7) {
         const v = BigInt(s);
-        const w = v / STROOPS,
-          f = (v % STROOPS).toString().padStart(7, '0');
-        return `${w}.${f}`;
+        if (decimals === 0) return v.toString();
+        const d = 10n ** BigInt(decimals);
+        return `${v / d}.${(v % d).toString().padStart(decimals, '0')}`;
       }
       function fmtDate(unix) {
         return new Date(unix * 1000).toLocaleDateString(undefined, {
@@ -340,12 +353,16 @@
       }
       function addrLink(a) {
         if (!a) return '—';
-        return `<a href="${STELLAR_EXPERT}/account/${a}" target="_blank" class="address" title="${a}">${shortAddr(
+        const expert = stellarExpertBase();
+        if (!expert) return `<span class="address" title="${a}">${shortAddr(a)}</span>`;
+        return `<a href="${expert}/account/${a}" target="_blank" class="address" title="${a}">${shortAddr(
           a
         )}</a>`;
       }
       function ledgerLink(ledger, label) {
-        return `<a href="${STELLAR_EXPERT}/ledger/${ledger}" target="_blank">${
+        const expert = stellarExpertBase();
+        if (!expert) return `<span>${label ?? ledger} (no explorer)</span>`;
+        return `<a href="${expert}/ledger/${ledger}" target="_blank">${
           label ?? ledger
         }</a>`;
       }
@@ -365,7 +382,7 @@
 
       function renderInvoice(inv) {
         const discountPct = (inv.discount_rate / 100).toFixed(2);
-        const amountUSDC = stroops(inv.amount);
+        const amountUSDC = stroops(inv.amount, inv.token_decimals ?? 7);
         return `
         <div class="invoice-card">
           <div class="invoice-header">
@@ -392,9 +409,11 @@
                   )}</span></div>`
                 : ''
             }
-            <div class="invoice-field"><label>Contract</label><span><a href="${STELLAR_EXPERT}/contract/${CONTRACT_ID}" target="_blank" class="address">${shortAddr(
-          CONTRACT_ID
-        )}</a></span></div>
+            <div class="invoice-field"><label>Contract</label><span>${
+              stellarExpertBase()
+                ? `<a href="${stellarExpertBase()}/contract/${CONTRACT_ID}" target="_blank" class="address">${shortAddr(CONTRACT_ID)}</a>`
+                : `<span class="address" title="${CONTRACT_ID}">${shortAddr(CONTRACT_ID)}</span>`
+            }</span></div>
           </div>
         </div>`;
       }
@@ -432,15 +451,15 @@
       }
 
       async function loadInvoice() {
-        const id = document.getElementById('invoiceSearch').value;
-        if (!id) {
-          setError('Enter an invoice ID.');
+        const id = document.getElementById('invoiceSearch').value.trim();
+        if (!/^\d+$/.test(id)) {
+          setError('Enter a valid integer invoice ID.');
           return;
         }
         setError('');
         setLoading(true);
         try {
-          const data = await apiFetch(`/invoice/${id}`);
+          const data = await apiFetch(`/invoice/${encodeURIComponent(id)}`);
           document.getElementById('invoiceSection').style.display = 'block';
           document.getElementById('invoiceCards').innerHTML = renderInvoice(data.invoice);
           document.getElementById('eventSection').style.display = 'none';

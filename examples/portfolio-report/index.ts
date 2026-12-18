@@ -96,9 +96,12 @@ async function main() {
       }
     }
 
-    // Track per-token interactions if token address is in topics
-    // For simplicity, we just count the events in this example
-    const tokenStr = 'default_token';
+    // Track per-token interactions using the event's token field or contract address topic
+    const rawToken =
+      (decodedValue && typeof decodedValue === 'object' ? (decodedValue as { token?: unknown }).token : undefined) ??
+      (event as { token?: unknown }).token ??
+      (Array.isArray(event.topics) ? event.topics.find((t: unknown) => typeof t === 'string' && /^[GC][A-Z2-7]{55}$/.test(t)) : undefined);
+    const tokenStr = typeof rawToken === 'string' && rawToken.length > 0 ? rawToken : 'unknown';
     tokenBreakdown[tokenStr] = (tokenBreakdown[tokenStr] || 0) + 1;
   }
 
@@ -135,6 +138,11 @@ async function main() {
       console.log('\n=== Summary ===');
       console.log(`Total Earnings,Total Volume`);
       console.log(`${totalEarnings},${totalVolume}`);
+      console.log('\n=== Token Breakdown ===');
+      console.log('Token,Count');
+      for (const [token, count] of Object.entries(tokenBreakdown)) {
+        console.log(`${token},${count}`);
+      }
     } catch (err) {
       console.error('Error generating CSV:', err);
     }
