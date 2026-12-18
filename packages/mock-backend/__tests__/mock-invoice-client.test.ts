@@ -360,3 +360,91 @@ describe('MockInvoiceClient — submitInvoice input validation', () => {
     expect(invoice.status).toBe('Pending');
   });
 });
+
+// ─── Snapshot isolation (#1608) and ID allocation (#1601) ─────────────────────
+
+describe('MockInvoiceClient — snapshot isolation', () => {
+  it('changing a returned invoice scalar does not mutate stored state', async () => {
+    const client = makeClient();
+    const inv = await client.getInvoice(1n);
+    inv.status = 'Paid';
+    expect((await client.getInvoice(1n)).status).toBe('Pending');
+  });
+
+  it('changing an array returned by getInvoice does not mutate stored state', async () => {
+    const seed = await makeClient().getInvoice(1n);
+    const client = new MockInvoiceClient({
+      invoices: [{ ...seed, tags: ['a'] } as never],
+    });
+    const inv = (await client.getInvoice(1n)) as unknown as { tags: string[] };
+    inv.tags.push('b');
+    const again = (await client.getInvoice(1n)) as unknown as { tags: string[] };
+    expect(again.tags).toEqual(['a']);
+  });
+
+  it('changing nested data from getAllInvoices does not mutate stored state', async () => {
+    const seed = (await new MockInvoiceClient().getInvoice(1n)) as unknown as Record<string, unknown>;
+    const client = new MockInvoiceClient({
+      invoices: [{ ...seed, id: 1n, tags: ['a'] } as never],
+    });
+    const all = await client.getAllInvoices();
+    (all[0] as unknown as { tags: string[] }).tags.push('b');
+    const again = await client.getAllInvoices();
+    expect((again[0] as unknown as { tags: string[] }).tags).toEqual(['a']);
+  });
+
+  it('bigint fields keep their type and value', async () => {
+    const inv = await makeClient().getInvoice(1n);
+    expect(typeof inv.amount).toBe('bigint');
+    expect(typeof inv.id).toBe('bigint');
+    expect(inv.id).toBe(1n);
+  });
+
+  it('supported writes remain observable through later reads', async () => {
+    const client = makeClient();
+    await client.fundInvoice(CAROL, 1n);
+    expect((await client.getInvoice(1n)).status).toBe('Funded');
+  });
+});
+
+describe('MockInvoiceClient — invoice ID allocation', () => {
+  const args = {
+    freelancer: ALICE,
+    payer: BOB,
+    amount: 1_000n,
+    dueDate: 2_000_000_000,
+    discountRate: 500,
+  };
+
+  it('an empty seed allocates ID 1', async () => {
+    const client = new MockInvoiceClient({ invoices: [] });
+    const { invoiceId } = await client.submitInvoice(args);
+    expect(invoiceId).toBe(1n);
+  });
+
+  it('sparse seeds do not overwrite an existing invoice', async () => {
+    const seed = await makeClient().getInvoice(1n);
+    const client = new MockInvoiceClient({
+      invoices: [
+        { ...seed, id: 1n },
+        { ...seed, id: 3n, status: 'Cancelled' },
+      ],
+    });
+    const { invoiceId } = await client.submitInvoice(args);
+    expect(invoiceId).toBe(4n);
+    expect((await client.getInvoice(3n)).status).toBe('Cancelled');
+    expect((await client.getInvoice(1n)).status).toBe('Pending');
+    expect((await client.getInvoice(4n)).amount).toBe(1_000n);
+  });
+
+  it('a high bigint seed stays exact and increments the count by one', async () => {
+    const seed = await makeClient().getInvoice(1n);
+    const high = (1n << 40n) + 7n;
+    const client = new MockInvoiceClient({ invoices: [{ ...seed, id: high }] });
+    const before = await client.getInvoiceCount();
+    const { invoiceId } = await client.submitInvoice(args);
+    expect(invoiceId).toBe(high + 1n);
+    expect(await client.getInvoiceCount()).toBe(before + 1n);
+    expect((await client.getInvoice(invoiceId)).id).toBe(invoiceId);
+  });
+});
