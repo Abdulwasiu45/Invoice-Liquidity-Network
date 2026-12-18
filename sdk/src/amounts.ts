@@ -6,6 +6,8 @@ import { ValidationError } from './errors';
  */
 export interface AmountToken {
   decimals: number;
+  /** Stable asset identity, such as a Stellar contract or asset code/issuer. */
+  assetId?: string;
 }
 
 export interface FormatOptions {
@@ -369,6 +371,14 @@ function assertSameDecimals(a: AmountToken, b: AmountToken, op: string): void {
   if (a.decimals !== b.decimals) {
     throw new ValidationError(
       `Cannot ${op} amounts with different token decimals (${a.decimals} vs ${b.decimals}).`
+    );
+  }
+  // Tokens without an identity are intentionally supported as anonymous
+  // units for backwards compatibility. Once either operand is identified,
+  // both operands must carry the same identity to prevent cross-asset math.
+  if ((a.assetId !== undefined || b.assetId !== undefined) && a.assetId !== b.assetId) {
+    throw new ValidationError(
+      `Cannot ${op} amounts with different token identities (${a.assetId ?? 'anonymous'} vs ${b.assetId ?? 'anonymous'}).`
     );
   }
 }
