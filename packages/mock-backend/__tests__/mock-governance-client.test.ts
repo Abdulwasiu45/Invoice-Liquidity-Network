@@ -338,3 +338,80 @@ describe('MockGovernanceClient — proposal id allocation', () => {
     expect(proposals.map((p) => p.id)).toEqual([Number.MAX_SAFE_INTEGER]);
   });
 });
+
+// ─── Voting power by address (#1606) and votes by signer (#1603) ─────────────
+
+import { ALICE as GOV_ALICE, BOB as GOV_BOB } from '../src/seed.js';
+
+describe('MockGovernanceClient — voting power by address', () => {
+  it('keeps the scalar default for existing single-wallet construction', async () => {
+    expect(await makeClient().getVotingPower(GOV_ALICE)).toBe(1_250);
+  });
+
+  it('returns individual power for configured addresses and the default otherwise', async () => {
+    const client = new MockGovernanceClient({
+      votingPower: 1_250,
+      votingPowerByAddress: new Map([
+        [GOV_ALICE, 500],
+        [GOV_BOB, 0],
+      ]),
+    });
+    expect(await client.getVotingPower(GOV_ALICE)).toBe(500);
+    expect(await client.getVotingPower(GOV_BOB)).toBe(0);
+    expect(await client.getVotingPower(CAROL)).toBe(1_250);
+  });
+
+  it('rejects negative and fractional power', () => {
+    expect(
+      () => new MockGovernanceClient({ votingPowerByAddress: new Map([[GOV_ALICE, -1]]) })
+    ).toThrow(RangeError);
+    expect(
+      () => new MockGovernanceClient({ votingPowerByAddress: new Map([[GOV_ALICE, 1.5]]) })
+    ).toThrow(RangeError);
+  });
+
+  it('castVote weights the vote by the signer’s own power', async () => {
+    const client = new MockGovernanceClient({
+      votingPowerByAddress: new Map([[GOV_ALICE, 500]]),
+    });
+    const before = (await client.fetchProposal(1))!;
+    await client.castVote(1, 'For', GOV_ALICE);
+    const after = (await client.fetchProposal(1, GOV_ALICE))!;
+    expect(after.votesFor - before.votesFor).toBe(500);
+  });
+});
+
+describe('MockGovernanceClient — votes by signer', () => {
+  it('one signer cannot vote twice on a proposal', async () => {
+    const client = makeClient();
+    await client.castVote(1, 'For', GOV_ALICE);
+    await expect(client.castVote(1, 'Against', GOV_ALICE)).rejects.toThrow(/Already voted/);
+  });
+
+  it('two distinct signers can each vote once and see only their own choice', async () => {
+    const client = makeClient();
+    await client.castVote(1, 'For', GOV_ALICE);
+    await client.castVote(1, 'Against', GOV_BOB);
+    expect((await client.fetchProposal(1, GOV_ALICE))!.userVote).toBe('For');
+    expect((await client.fetchProposal(1, GOV_BOB))!.userVote).toBe('Against');
+    expect((await client.fetchProposal(1))!.userVote).toBeUndefined();
+    const [proposal] = (await client.fetchProposals(GOV_ALICE)).filter((p) => p.id === 1);
+    expect(proposal!.userVote).toBe('For');
+  });
+
+  it('aggregate totals include both accepted votes', async () => {
+    const client = makeClient();
+    const before = (await client.fetchProposal(1))!;
+    await client.castVote(1, 'For', GOV_ALICE);
+    await client.castVote(1, 'Abstain', GOV_BOB);
+    const after = (await client.fetchProposal(1))!;
+    expect(after.votesFor - before.votesFor).toBe(1_250);
+    expect(after.votesAbstain - before.votesAbstain).toBe(1_250);
+  });
+
+  it('unknown proposal behaviour is unchanged', async () => {
+    const client = makeClient();
+    expect(await client.fetchProposal(9_999, GOV_ALICE)).toBeNull();
+    await expect(client.castVote(9_999, 'For', GOV_ALICE)).rejects.toThrow(/not found/);
+  });
+});

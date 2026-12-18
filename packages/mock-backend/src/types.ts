@@ -146,8 +146,9 @@ export interface ReputationClient {
 }
 
 export interface GovernanceClient {
-  fetchProposals(): Promise<Proposal[]>;
-  fetchProposal(id: number): Promise<Proposal | null>;
+  /** `signerAddress` scopes each proposal's `userVote` to that signer. */
+  fetchProposals(signerAddress?: string): Promise<Proposal[]>;
+  fetchProposal(id: number, signerAddress?: string): Promise<Proposal | null>;
   castVote(proposalId: number, choice: VoteChoice, signerAddress: string): Promise<string>;
   executeProposal(proposalId: number, signerAddress: string): Promise<string>;
   getVotingPower(address: string): Promise<number>;
