@@ -96,6 +96,29 @@ describe('ILNTransactionBuilder', () => {
     expect(cost.resources).toBeDefined();
   });
 
+  it.each([
+    ['explicit zero', 0, 0],
+    ['missing', undefined, 100],
+    ['null', null, 100],
+    ['malformed', 'invalid', 100],
+    ['non-finite', Number.NaN, 100],
+    ['negative', -1, 100],
+  ])('should use the simulation resource fee when it is %s', async (_label, fee, expected) => {
+    const rpc = createMockRpcClient({
+      simulateTransaction: vi.fn().mockResolvedValue({
+        success: true,
+        minResourceFee: fee,
+      }),
+    });
+    const builder = new ILNTransactionBuilder(rpc);
+
+    const { simulation } = await builder.buildTransaction([], {
+      sourceAccount: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+    });
+
+    expect(simulation.minResourceFee).toBe(expected);
+  });
+
   it('should detect when cost exceeds budget', async () => {
     const rpc = createMockRpcClient({
       simulateTransaction: vi.fn().mockResolvedValue({

@@ -3,6 +3,7 @@ import fc from 'fast-check';
 
 import {
   formatAmount,
+  formatAmountOptions,
   formatAmountTrimmed,
   parseAmount,
   validateAmount,
@@ -239,6 +240,12 @@ describe('hasExcessPrecision', () => {
 // ── clampToTokenDecimals ──────────────────────────────────────────────────────
 
 describe('clampToTokenDecimals', () => {
+  it('leaves the trimmed display unchanged when token decimals are invalid', () => {
+    expect(clampToTokenDecimals(' 12.345 ', { decimals: -1 })).toBe('12.345');
+    expect(clampToTokenDecimals('12.345', { decimals: 1.5 })).toBe('12.345');
+    expect(clampToTokenDecimals('12.345', { decimals: 19 })).toBe('12.345');
+  });
+
   it('is idempotent: clamp(clamp(x)) === clamp(x)', () => {
     fc.assert(
       fc.property(decimalStringArbitrary(), tokenArbitrary(), ({ whole, fraction }, token) => {
@@ -259,6 +266,17 @@ describe('clampToTokenDecimals', () => {
       }),
       { numRuns: PROPERTY_RUNS }
     );
+  });
+});
+
+// ── formatAmountOptions compact formatting ────────────────────────────────────
+
+describe('formatAmountOptions compact formatting', () => {
+  it('truncates to one decimal place without crossing K/M thresholds', () => {
+    const token = { decimals: 0 };
+    expect(formatAmountOptions(999_999n, token, { compact: true })).toBe('999.9K');
+    expect(formatAmountOptions(1_000_000n, token, { compact: true })).toBe('1M');
+    expect(formatAmountOptions(1_999_999n, token, { compact: true })).toBe('1.9M');
   });
 });
 
@@ -305,6 +323,19 @@ describe('applyBasisPoints (standalone)', () => {
 // ── scaledMultiply ────────────────────────────────────────────────────────────
 
 describe('scaledMultiply', () => {
+  it('rejects negative monetary values and non-positive denominators', () => {
+    const token = { decimals: 6 };
+
+    expect(() => scaledMultiply(-1n, 1n, 1n, token)).toThrow(/amount must not be negative/);
+    expect(() => scaledMultiply(1n, -1n, 1n, token)).toThrow(/numerator must not be negative/);
+    expect(() => scaledMultiply(1n, 1n, 0n, token)).toThrow(/denominator must be positive/);
+    expect(() => scaledMultiply(1n, 1n, -1n, token)).toThrow(/denominator must be positive/);
+  });
+
+  it('preserves integer truncation for non-negative proportions', () => {
+    expect(scaledMultiply(10n, 1n, 3n, { decimals: 0 })).toBe(3n);
+  });
+
   it('scaledMultiply(amount, d, d) === amount (identity when n === d)', () => {
     fc.assert(
       fc.property(

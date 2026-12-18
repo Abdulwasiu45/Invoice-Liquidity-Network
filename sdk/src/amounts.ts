@@ -13,7 +13,11 @@ export interface FormatOptions {
   trimZeros?: boolean;
   /** Append a token symbol after the number, e.g. "USDC". */
   symbol?: string;
-  /** Abbreviate large values: 1_200_000 → "1.2M", 1_500 → "1.5K". */
+  /**
+   * Abbreviate large values, truncating (never rounding) to one decimal place.
+   * K/M thresholds use whole-token values, so 999_999 → "999.9K" and
+   * 1_000_000 → "1M".
+   */
   compact?: boolean;
 }
 
@@ -197,7 +201,8 @@ export function hasExcessPrecision(display: string, token: AmountToken): boolean
 /**
  * Truncate (not round) excess decimal places to fit the token.
  * Returns the input unchanged when precision is already within bounds.
- * Never throws.
+ * Never throws. If token decimals are invalid, returns the trimmed display
+ * unchanged rather than silently truncating it with invalid metadata.
  */
 export function clampToTokenDecimals(display: string, token: AmountToken): string {
   // Normalize a trailing decimal point ("0." → "0") before matching.
@@ -206,7 +211,7 @@ export function clampToTokenDecimals(display: string, token: AmountToken): strin
   if (!match) return trimmed;
 
   const [, sign, whole, fraction = ''] = match;
-  if (fraction.length <= token.decimals) return trimmed;
+  if (!isValidDecimals(token.decimals) || fraction.length <= token.decimals) return trimmed;
 
   const clamped = fraction.slice(0, token.decimals);
   const base = clamped.length > 0 ? `${whole}.${clamped}` : whole;
@@ -247,6 +252,7 @@ export function subtractAmounts(a: bigint, b: bigint, token: AmountToken): bigin
 
 /**
  * Multiply an amount by `numerator / denominator` using bigint intermediate math.
+ * Requires a non-negative amount and numerator, and a positive denominator.
  * Remainder is truncated (floor division), matching Soroban contract behavior.
  *
  * @example
@@ -260,8 +266,14 @@ export function scaledMultiply(
   token: AmountToken
 ): bigint {
   normalizeDecimals(token);
-  if (denominator === 0n) {
-    throw new ValidationError('scaledMultiply: denominator must not be zero.');
+  if (amount < 0n) {
+    throw new ValidationError('scaledMultiply: amount must not be negative.');
+  }
+  if (numerator < 0n) {
+    throw new ValidationError('scaledMultiply: numerator must not be negative.');
+  }
+  if (denominator <= 0n) {
+    throw new ValidationError('scaledMultiply: denominator must be positive.');
   }
   return (amount * numerator) / denominator;
 }
@@ -359,10 +371,14 @@ export class BigAmount {
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 function normalizeDecimals(token: AmountToken): number {
-  if (!Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > MAX_DECIMALS) {
+  if (!isValidDecimals(token.decimals)) {
     throw new ValidationError(`Token decimals must be an integer between 0 and ${MAX_DECIMALS}.`);
   }
   return token.decimals;
+}
+
+function isValidDecimals(decimals: number): boolean {
+  return Number.isInteger(decimals) && decimals >= 0 && decimals <= MAX_DECIMALS;
 }
 
 function assertSameDecimals(a: AmountToken, b: AmountToken, op: string): void {
