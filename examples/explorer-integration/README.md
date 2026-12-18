@@ -27,14 +27,15 @@ Change the **Indexer URL** field to `http://localhost:3001` when running the ind
 ### decoder.ts (Node / bundler)
 
 ```ts
-import { decodeEvents, stroopsToAmount, formatStatus } from "./decoder";
+import { decodeEvents, formatTokenAmount, stroopsToAmount, formatStatus } from "./decoder";
 
 // `rawEvents` is the array from a Soroban RPC `getEvents` response
-const events = decodeEvents(rawEvents);
+const events = decodeEvents(rawEvents, { network: "testnet" });
 console.log(events);
-// [{ eventId, type: "funded", invoiceId: 1, ledger: 1234, explorerUrl: "..." }]
+// [{ eventId, type: "funded", invoiceId: "1", ledger: 1234, explorerUrl: "..." }]
 
-console.log(stroopsToAmount("10000000")); // "1.0000000"
+console.log(stroopsToAmount("10000000")); // "1.0000000" (7 decimals, XLM-like)
+console.log(formatTokenAmount("1000000", 6)); // "1.000000" (6 decimals, e.g. USDC)
 ```
 
 ## Deployment
