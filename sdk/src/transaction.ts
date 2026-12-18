@@ -221,6 +221,13 @@ export class ILNTransactionBuilder {
   private async simulateTransaction(tx: Transaction): Promise<SimulationResult> {
     try {
       const result = await this.rpcClient.simulateTransaction(tx);
+      // Keep the established fallback for missing or invalid fee data; zero is a valid fee.
+      const minResourceFee =
+        typeof result.minResourceFee === 'number' &&
+        Number.isFinite(result.minResourceFee) &&
+        result.minResourceFee >= 0
+          ? result.minResourceFee
+          : 100;
 
       return {
         success: result.success,
@@ -231,7 +238,7 @@ export class ILNTransactionBuilder {
           readBytes: result.resources?.readBytes || 0,
           writeBytes: result.resources?.writeBytes || 0,
         },
-        minResourceFee: result.minResourceFee || 100,
+        minResourceFee,
       };
     } catch (error: any) {
       return {
