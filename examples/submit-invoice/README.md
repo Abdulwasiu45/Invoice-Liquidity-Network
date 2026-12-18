@@ -35,8 +35,8 @@ Then edit `.env` and fill in all the required fields:
 | `FREELANCER_SECRET_KEY` | Secret key of the freelancer submitting the invoice | Yes |
 | `PAYER_ADDRESS` | Public key of the payer | Yes |
 | `INVOICE_AMOUNT` | Invoice amount in stroops (1 XLM = 10,000,000 stroops) | Yes |
-| `INVOICE_DUE_DATE` | Due date as a Unix timestamp (seconds since epoch) | Yes |
-| `INVOICE_DISCOUNT_RATE` | Discount rate in percentage (0-100) | Yes |
+| `INVOICE_DUE_DATE` | Due date as a finite integer Unix timestamp (seconds since epoch) in the future | Yes |
+| `INVOICE_DISCOUNT_RATE` | Discount rate in basis points, integer 1–10000 (100 bps = 1%, 500 = 5%) | Yes |
 | `CONTRACT_ID` | ILN contract ID (defaults to testnet) | No |
 | `RPC_URL` | Soroban RPC URL (defaults to testnet) | No |
 | `NETWORK_PASSPHRASE` | Network passphrase (defaults to testnet) | No |
@@ -69,14 +69,15 @@ The script does the following:
 2. **Create Signer**: Uses the secret key to create a transaction signer
 3. **Initialize SDK**: Creates an ILN SDK instance with the specified network settings
 4. **Submit Invoice**: Calls `sdk.submitInvoice()` with the invoice parameters
-5. **Handle Retries**: Retries up to 3 times for network errors
+5. **Handle Retries**: Retries only failures known to happen before the transaction is broadcast; uncertain outcomes print reconciliation steps instead of resubmitting
 6. **Display Results**: Shows the invoice ID and details upon success
 7. **Handle Errors**: Provides specific error messages for common issues like budget exceeded or insufficient balance
 
 ## Error Handling
 
 The script catches and handles:
-- Network errors (with retries)
+- Pre-submission network errors (with retries)
+- Uncertain submission outcomes (prints reconciliation steps instead of retrying)
 - Soroban budget exceeded errors
 - Insufficient balance errors
 - Invalid input errors
@@ -91,7 +92,7 @@ Configuration:
 - Payer address: G...
 - Amount: 10000000 stroops
 - Due date: 2024-07-03T01:23:45.678Z
-- Discount rate: 5%
+- Discount rate: 500 bps (5.00%)
 - Contract ID: CD3TE3IAHM737P236XZL2OYU275ZKD6MN7YH7PYYAXYIGEH55OPEWYJC
 - Network: Testnet
 
@@ -109,7 +110,7 @@ Invoice details:
   payer: 'G...',
   amount: 10000000n,
   dueDate: ...,
-  discountRate: 5,
+  discountRate: 500,
   status: 'Pending',
   funder: null,
   fundedAt: null
