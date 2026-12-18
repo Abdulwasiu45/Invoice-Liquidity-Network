@@ -169,6 +169,14 @@ export class MockGovernanceClient implements GovernanceClient {
     if (proposal.status !== 'Active') {
       throw new Error(`Proposal ${proposalId} is not active (status: ${proposal.status})`);
     }
+    // votingEndsAt is a Unix timestamp in seconds (see createProposal). Votes are
+    // refused at or after that instant.
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (nowSec >= proposal.votingEndsAt) {
+      throw new Error(
+        `Voting for proposal ${proposalId} closed at ${proposal.votingEndsAt}`
+      );
+    }
     if (this.userVotes.has(proposalId)) {
       throw new Error(`Already voted on proposal ${proposalId}`);
     }
@@ -199,6 +207,22 @@ export class MockGovernanceClient implements GovernanceClient {
       throw new Error(
         `Proposal ${proposalId} is not executable until ${proposal.executableAfter}`
       );
+    }
+
+    // Execution requires a closed vote, quorum, and a majority for the proposal.
+    if (nowSec < proposal.votingEndsAt) {
+      throw new Error(
+        `Proposal ${proposalId} cannot be executed while voting is open (until ${proposal.votingEndsAt})`
+      );
+    }
+    const totalVotes = proposal.votesFor + proposal.votesAgainst + proposal.votesAbstain;
+    if (totalVotes < proposal.quorumRequired) {
+      throw new Error(
+        `Proposal ${proposalId} did not reach quorum (${totalVotes} of ${proposal.quorumRequired})`
+      );
+    }
+    if (proposal.votesFor <= proposal.votesAgainst) {
+      throw new Error(`Proposal ${proposalId} did not pass`);
     }
 
     // Validate every change before touching state, so a failing proposal
