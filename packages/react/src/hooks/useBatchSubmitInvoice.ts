@@ -84,7 +84,7 @@ function updateProgress(
     successCount,
     failedCount,
     isComplete: completedCount === prev.totalCount,
-    isProcessing: completedCount < prev.totalCount && completedCount > 0,
+    isProcessing: completedCount < prev.totalCount,
   };
 }
 
@@ -123,6 +123,7 @@ export function useBatchSubmitInvoice(): UseBatchSubmitInvoiceResult {
         ...inv,
         status: 'submitting' as InvoiceStatus,
       }));
+      progress.isProcessing = true;
       setBatchProgress(progress);
 
       const params: BatchSubmitParams = {
