@@ -37,10 +37,14 @@ pnpm start -- -w <YOUR_WALLET_ADDRESS> [options]
 | --- | --- | --- |
 | `-w, --wallet <address>` | Wallet address (Stellar public key) | **Required** |
 | `-n, --network <url>` | Horizon network URL | `https://horizon-testnet.stellar.org` |
-| `-c, --contract <id>` | ILN contract ID | `CC7Q5X...` (Testnet placeholder) |
-| `-f, --format <type>` | Output format: `json` or `csv` | `json` |
+| `-c, --contract <id>` | ILN contract ID (Stellar contract ID, e.g. `C...`) | **Required** |
+| `-f, --format <type>` | Output format: `json` or `csv` (case-insensitive) | `json` |
 | `--start-date <date>` | Start date (ISO format, e.g. `2024-01-01`) | Beginning of time |
 | `--end-date <date>` | End date (ISO format, e.g. `2024-12-31`) | Current date |
+
+A date-only `--end-date` (e.g. `2024-12-31`) is treated as inclusive of the
+entire stated calendar day (UTC). Values that include a time component
+(e.g. `2024-12-31T23:59:59Z`) keep exact timestamp semantics.
 
 ### Examples
 
