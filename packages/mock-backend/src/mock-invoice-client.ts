@@ -77,7 +77,10 @@ function fakeTxHash(): string {
   ).join('');
 }
 
-function delay(ms = 80): Promise<void> {
+/** Default simulated latency in ms, used when the constructor does not set one. */
+const DEFAULT_LATENCY_MS = 80;
+
+function delay(ms = DEFAULT_LATENCY_MS): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
@@ -127,17 +130,29 @@ export class MockInvoiceClient implements InvoiceClient {
     this.balances = options?.balances ?? new Map(SEED_BALANCES);
     this.allowances = options?.allowances ?? new Map(SEED_ALLOWANCES);
     this.contractId = options?.contractId ?? 'MOCK_CONTRACT';
+    const latency = options?.latencyMs ?? DEFAULT_LATENCY_MS;
+    if (!Number.isFinite(latency) || latency < 0) {
+      throw new Error(`latencyMs must be a non-negative finite number, got ${latency}`);
+    }
+    this.latencyMs = latency;
+  }
+
+  /** Simulated latency applied to every client call. Zero means no timer at all. */
+  private readonly latencyMs: number;
+
+  private pause(): Promise<void> {
+    return this.latencyMs > 0 ? delay(this.latencyMs) : Promise.resolve();
   }
 
   // ─── Read: invoices ─────────────────────────────────────────────────────────
 
   async getInvoiceCount(): Promise<bigint> {
-    await delay();
+    await this.pause();
     return BigInt(this.invoices.size);
   }
 
   async getInvoice(id: bigint): Promise<Invoice> {
-    await delay();
+    await this.pause();
     const invoice = this.invoices.get(id);
     if (!invoice) {
       throw new Error(`Invoice ${id} not found`);
@@ -146,19 +161,19 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async getAllInvoices(): Promise<Invoice[]> {
-    await delay();
+    await this.pause();
     return [...this.invoices.values()].map((inv) => ({ ...inv }));
   }
 
   // ─── Read: tokens ───────────────────────────────────────────────────────────
 
   async getApprovedTokenIds(): Promise<string[]> {
-    await delay();
+    await this.pause();
     return Object.keys(TOKEN_METADATA_MAP);
   }
 
   async getTokenMetadata(tokenId: string): Promise<TokenMetadata> {
-    await delay();
+    await this.pause();
     if (!Object.prototype.hasOwnProperty.call(TOKEN_METADATA_MAP, tokenId)) {
       throw new UnknownTokenError(tokenId);
     }
@@ -166,7 +181,7 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async getTokenBalance(address: string, tokenId: string = USDC_ID): Promise<bigint> {
-    await delay();
+    await this.pause();
     return this.balances.get(`${tokenId}:${address}`) ?? 0n;
   }
 
@@ -179,7 +194,7 @@ export class MockInvoiceClient implements InvoiceClient {
     spender?: string;
     tokenId?: string;
   }): Promise<bigint> {
-    await delay();
+    await this.pause();
     const resolvedSpender = spender ?? this.contractId;
     return this.allowances.get(`${tokenId}:${owner}:${resolvedSpender}`) ?? 0n;
   }
@@ -187,12 +202,12 @@ export class MockInvoiceClient implements InvoiceClient {
   // ─── Read: reputation ───────────────────────────────────────────────────────
 
   async getPayerScore(payerAddress: string): Promise<PayerScore | null> {
-    await delay();
+    await this.pause();
     return this.reputation.get(payerAddress) ?? null;
   }
 
   async getPayerScoresBatch(addresses: string[]): Promise<Map<string, PayerScore | null>> {
-    await delay();
+    await this.pause();
     const result = new Map<string, PayerScore | null>();
     for (const addr of addresses) {
       result.set(addr, this.reputation.get(addr) ?? null);
@@ -203,7 +218,7 @@ export class MockInvoiceClient implements InvoiceClient {
   // ─── Write: invoices ────────────────────────────────────────────────────────
 
   async submitInvoice(args: SubmitInvoiceArgs): Promise<SubmittedInvoiceResult> {
-    await delay(150);
+    await this.pause();
     validateSubmitInvoiceArgs(args, Math.floor(Date.now() / 1000));
 
     const nextId = BigInt(this.invoices.size + 1);
@@ -225,7 +240,7 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async fundInvoice(funder: string, invoiceId: bigint): Promise<{ txHash: string }> {
-    await delay(150);
+    await this.pause();
 
     const invoice = this.requireInvoice(invoiceId);
     this.assertStatus(invoice, 'Pending', 'fund');
@@ -239,7 +254,7 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async markPaid(payer: string, invoiceId: bigint): Promise<{ txHash: string }> {
-    await delay(150);
+    await this.pause();
 
     const invoice = this.requireInvoice(invoiceId);
     if (invoice.payer !== payer) {
@@ -263,7 +278,7 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async claimDefault(funder: string, invoiceId: bigint): Promise<{ txHash: string }> {
-    await delay(150);
+    await this.pause();
 
     const invoice = this.requireInvoice(invoiceId);
     if (invoice.funder !== funder) {
@@ -294,7 +309,7 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async cancelInvoice(freelancer: string, invoiceId: bigint): Promise<{ txHash: string }> {
-    await delay(150);
+    await this.pause();
 
     const invoice = this.requireInvoice(invoiceId);
     if (invoice.freelancer !== freelancer) {
@@ -308,7 +323,7 @@ export class MockInvoiceClient implements InvoiceClient {
   }
 
   async updateInvoice(args: UpdateInvoiceArgs): Promise<{ txHash: string }> {
-    await delay(150);
+    await this.pause();
 
     const invoice = this.requireInvoice(args.invoiceId);
     if (invoice.freelancer !== args.freelancer) {
@@ -331,7 +346,7 @@ export class MockInvoiceClient implements InvoiceClient {
     spender?: string;
     tokenId?: string;
   }): Promise<{ txHash: string }> {
-    await delay(100);
+    await this.pause();
 
     const tokenId = args.tokenId ?? USDC_ID;
     const spender = args.spender ?? this.contractId;
