@@ -99,6 +99,25 @@ export interface PaymentHistoryOptions {
   limit?: number;
 }
 
+export interface MultiTokenPaymentResult {
+  completed: PaymentRecord[];
+  failed: Array<{
+    token: TokenAmount;
+    error: string;
+  }>;
+}
+
+export class MultiTokenPaymentFailedError extends Error {
+  constructor(
+    public partialResult: MultiTokenPaymentResult,
+    message = 'Multi-token payment completed with failures'
+  ) {
+    super(message);
+    this.name = 'MultiTokenPaymentFailedError';
+    Object.setPrototypeOf(this, new.target.prototype);
+  }
+}
+
 // ── ID generator ───────────────────────────────────────────────────────────
 
 function generateId(): string {
@@ -189,17 +208,21 @@ export class PaymentProcessor {
 
   /**
    * Submit payments across multiple tokens for a single invoice.
-   * Each token is submitted as a separate transaction. All succeed or the
-   * error is surfaced after partial completion.
+   * Each token is submitted as a separate transaction. Returns a result that
+   * names both completed and failed legs. If any legs fail, throws
+   * MultiTokenPaymentFailedError with the partial completion details.
    */
-  async payMultiToken(params: MultiTokenPaymentParams): Promise<PaymentRecord[]> {
+  async payMultiToken(params: MultiTokenPaymentParams): Promise<MultiTokenPaymentResult> {
     const { invoiceId, tokens, memo } = params;
 
     if (tokens.length === 0) {
       throw new ValidationError('At least one token amount is required for a multi-token payment');
     }
 
-    const records: PaymentRecord[] = [];
+    const result: MultiTokenPaymentResult = {
+      completed: [],
+      failed: [],
+    };
 
     for (const { tokenId, amount, symbol } of tokens) {
       if (amount <= 0n) {
@@ -220,22 +243,28 @@ export class PaymentProcessor {
       this.history.set(record.id, record);
 
       try {
-        const result = await this.client.fundInvoice(invoiceId, amount);
+        const fundResult = await this.client.fundInvoice(invoiceId, amount);
         record.status = 'completed';
-        record.txHash = result.hash;
+        record.txHash = fundResult.hash;
         record.completedAt = new Date().toISOString();
+        this.history.set(record.id, { ...record });
+        result.completed.push(record);
       } catch (err) {
         record.status = 'failed';
         record.failureReason = err instanceof Error ? err.message : String(err);
         this.history.set(record.id, { ...record });
-        throw err;
+        result.failed.push({
+          token: { tokenId, amount, symbol },
+          error: record.failureReason,
+        });
       }
-
-      this.history.set(record.id, { ...record });
-      records.push(record);
     }
 
-    return records;
+    if (result.failed.length > 0) {
+      throw new MultiTokenPaymentFailedError(result);
+    }
+
+    return result;
   }
 
   // ── Payment scheduling ────────────────────────────────────────────────────
@@ -395,8 +424,17 @@ export class PaymentProcessor {
 
   /**
    * Return payment records filtered by the given options.
+   * Limit must be a positive integer or undefined. Zero, negative, and non-finite values are rejected.
    */
   getPaymentHistory(options: PaymentHistoryOptions = {}): PaymentRecord[] {
+    if (options.limit !== undefined) {
+      if (!Number.isInteger(options.limit) || options.limit <= 0 || !Number.isFinite(options.limit)) {
+        throw new ValidationError(
+          `Payment history limit must be a positive integer, got ${options.limit}`
+        );
+      }
+    }
+
     let records = Array.from(this.history.values());
 
     if (options.invoiceId !== undefined) {
