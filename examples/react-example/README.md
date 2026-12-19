@@ -35,8 +35,8 @@ Opens [http://localhost:3000](http://localhost:3000) in your browser.
 1. The app initializes the ILN SDK with a Freighter signer
 2. Connects to Freighter when you submit an invoice
 3. Fetches protocol configuration on load
-4. Submits invoices through the form
-5. Displays submitted invoices in a table with status badges
+4. Parses the USDC amount as an exact decimal string (token precision, no floating-point multiplication) and rejects excess precision before submitting
+5. Displays submitted invoices in a table with distinct, accessible status badges for every canonical lifecycle state
 
 ## Wallet Integration
 

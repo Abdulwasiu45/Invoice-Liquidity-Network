@@ -8,9 +8,10 @@ import {
   createKeypairSigner,
   type Invoice,
   type ProtocolConfig,
-  type BatchResult,
 } from '@iln/sdk';
-import { Keypair, Networks } from '@stellar/stellar-sdk';
+import { Keypair } from '@stellar/stellar-sdk';
+import { formatUsdcAmount } from './amount';
+import { resolveNetworkLabel } from './network';
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -20,6 +21,7 @@ interface AppConfig {
   contractId: string;
   rpcUrl: string;
   networkPassphrase: string;
+  networkName?: string;
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -40,12 +42,8 @@ function loadConfig(): AppConfig {
     contractId: process.env.CONTRACT_ID || ILN_TESTNET.contractId,
     rpcUrl: process.env.RPC_URL || ILN_TESTNET.rpcUrl,
     networkPassphrase: process.env.NETWORK_PASSPHRASE || ILN_TESTNET.networkPassphrase,
+    networkName: process.env.NETWORK_NAME,
   };
-}
-
-function formatAmount(amount: bigint): string {
-  const major = Number(amount) / 10_000_000;
-  return `${major.toFixed(2)} USDC`;
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
@@ -56,6 +54,10 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const keypair = Keypair.fromSecret(config.freelancerSecretKey);
   const freelancerAddress = keypair.publicKey();
+  const networkLabel = resolveNetworkLabel({
+    networkPassphrase: config.networkPassphrase,
+    networkName: config.networkName,
+  });
 
   // Initialize SDK with full type safety
   const sdk = new ILNSdk({
@@ -65,7 +67,7 @@ async function main(): Promise<void> {
     signer: createKeypairSigner(config.freelancerSecretKey),
   });
 
-  console.log(`Network: ${config.networkPassphrase === Networks.TESTNET ? 'Testnet' : 'Mainnet'}`);
+  console.log(`Network: ${networkLabel}`);
   console.log(`Freelancer: ${freelancerAddress}`);
   console.log(`Payer: ${config.payerAddress}\n`);
 
@@ -101,7 +103,7 @@ async function main(): Promise<void> {
   console.log('4. Invoice Details');
   const invoice: Invoice = await sdk.getInvoice(invoiceId);
   console.log(`   Status:      ${invoice.status}`);
-  console.log(`   Amount:      ${formatAmount(invoice.amount)}`);
+  console.log(`   Amount:      ${formatUsdcAmount(invoice.amount)}`);
   console.log(`   Discount:    ${invoice.discountRate} bps`);
   console.log(`   Due:         ${new Date(invoice.dueDate * 1000).toLocaleDateString()}\n`);
 
