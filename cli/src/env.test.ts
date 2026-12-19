@@ -96,7 +96,7 @@ describe('Environment Management', () => {
     describe('env list', () => {
       it('should list no environments when none configured', () => {
         mockFs.readFileSync.mockImplementation(() => {
-          throw new Error('File not found');
+          throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
         });
 
         withCapturedActions(() => registerEnvCommands(program));

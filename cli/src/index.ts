@@ -1,7 +1,13 @@
 export { parseDisplayAmount, formatAmount } from './amounts';
 export { ILNClient } from './client';
 export { loadConfig } from './config';
-export { parseDueDate, formatTimestamp } from './dates';
+export {
+  parseDueDate,
+  formatTimestamp,
+  formatDate,
+  isValidTimestamp,
+  INVALID_TIMESTAMP,
+} from './dates';
 export {
   prompt,
   select,
@@ -15,7 +21,13 @@ export {
   validateBasisPoints,
 } from './prompts';
 export { createKeypairFileSigner } from './signer';
-export { registerEnvCommands, getCurrentEnvironment, getEnvironment } from './env';
+export {
+  registerEnvCommands,
+  getCurrentEnvironment,
+  getEnvironment,
+  EnvironmentConfigError,
+} from './env';
+export type { EnvironmentConfigErrorReason } from './env';
 export type {
   ClientOptions,
   FileConfig,

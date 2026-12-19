@@ -1,7 +1,7 @@
 import pc from 'picocolors';
 
 import { formatAmount } from './amounts';
-import { formatTimestamp } from './dates';
+import { formatDate, formatTimestamp } from './dates';
 import { redactUrl } from './redact';
 import type { Invoice, ListedInvoice, ProtocolConfig, ResolvedConfig } from './types';
 
@@ -132,7 +132,7 @@ export function formatInvoiceList(invoices: ListedInvoice[]): string {
     invoice.role,
     invoice.status,
     formatAmount(invoice.amount),
-    formatTimestamp(invoice.dueDate).slice(0, 10),
+    formatDate(invoice.dueDate),
   ]);
 
   const widths = headers.map((header, index) =>
@@ -207,7 +207,7 @@ export function formatHistoryTable(invoices: ListedInvoice[]): string {
     ACTION_LABEL[invoice.role] ?? invoice.role,
     invoice.status,
     formatAmount(invoice.amount),
-    formatTimestamp(invoice.dueDate).slice(0, 10),
+    formatDate(invoice.dueDate),
   ]);
 
   const widths = headers.map((header, index) =>
