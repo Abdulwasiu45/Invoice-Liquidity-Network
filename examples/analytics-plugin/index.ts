@@ -150,9 +150,9 @@ export class AnalyticsPlugin implements ILNPlugin {
 
   private async flush(): Promise<void> {
     if (!this.config.endpoint || this.pendingEvents.length === 0) return;
-    const batch = this.pendingEvents.splice(0, this.pendingEvents.length);
+    const batch = [...this.pendingEvents];
     try {
-      await fetch(this.config.endpoint, {
+      const response = await fetch(this.config.endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -160,8 +160,25 @@ export class AnalyticsPlugin implements ILNPlugin {
         },
         body: JSON.stringify({ events: batch }),
       });
-    } catch {
-      // Swallow flush errors — analytics should never break the main SDK flow.
+      
+      if (response.ok) {
+        // Only clear events after successful HTTP acceptance
+        this.pendingEvents.splice(0, batch.length);
+        this.ctx?.logger('Analytics events flushed successfully', { count: batch.length });
+      } else {
+        // Count terminal non-2xx responses as dropped
+        this.ctx?.logger('Analytics events dropped due to non-2xx response', {
+          status: response.status,
+          count: batch.length,
+        });
+        this.pendingEvents.splice(0, batch.length);
+      }
+    } catch (error) {
+      // Log network exceptions and keep events for bounded retry
+      this.ctx?.logger('Analytics flush failed, events retained for retry', {
+        error: error instanceof Error ? error.message : String(error),
+        pendingCount: this.pendingEvents.length,
+      });
     }
   }
 }
