@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 
+import { INVALID_URL_MARKER } from './redact';
 import type { ResolvedConfig, SupportedNetwork } from './types';
 
 // ─── Network defaults ─────────────────────────────────────────────────────────
@@ -253,7 +254,7 @@ function assertRpcUrl(network: SupportedNetwork, rpcUrl: string): void {
     protocol = new URL(rpcUrl).protocol;
   } catch {
     throw new ConfigValidationError(
-      `Invalid RPC URL "${rpcUrl}". Check ILN_RPC_URL or \`rpcUrl\`.`
+      `Invalid RPC URL ${INVALID_URL_MARKER}. Check ILN_RPC_URL or \`rpcUrl\`.`
     );
   }
   if (protocol !== 'https:' && protocol !== 'http:') {
