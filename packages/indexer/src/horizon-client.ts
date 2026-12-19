@@ -75,21 +75,40 @@ export class HorizonClient {
 
   /**
    * Fetch ALL pages from a starting URL, yielding records page by page.
-   * Stops when a page returns 0 records or there is no `next` link.
+   *
+   * Termination rule (Horizon HAL+JSON contract):
+   * – A page with records AND no `_links.next` → last page, stop after yielding.
+   * – A page with records AND a `_links.next`  → yield and follow the link.
+   * – An empty page with a `_links.next`        → follow the link once; Horizon
+   *   may return a sparse/filtered page mid-stream. A URL seen before is not
+   *   followed again (loop guard).
+   * – An empty page with no `_links.next`       → true terminal; stop.
+   *
+   * Records are yielded in Horizon's ascending cursor order (provider order).
+   * Terminal data is only refreshed by an explicit refetch; there is no
+   * automatic re-poll after paginateAll returns.
    */
   async *paginateAll(startUrl: string): AsyncGenerator<RawHorizonEvent[]> {
     let url: string | undefined = startUrl;
+    const visitedUrls = new Set<string>();
 
     while (url) {
+      // Loop guard: never follow a URL we have already requested.
+      if (visitedUrls.has(url)) break;
+      visitedUrls.add(url);
+
       const page = await this.fetchPage(url);
       const records = page._embedded?.records ?? [];
+      const nextHref = page._links?.next?.href;
 
-      if (records.length === 0) break;
+      if (records.length > 0) {
+        yield records;
+      }
 
-      yield records;
-
-      // Follow the `next` cursor link if present
-      url = page._links?.next?.href;
+      // Follow the continuation link when present — even after an empty page —
+      // unless we have already visited that URL (guards against infinite loops).
+      if (!nextHref || visitedUrls.has(nextHref)) break;
+      url = nextHref;
     }
   }
 
