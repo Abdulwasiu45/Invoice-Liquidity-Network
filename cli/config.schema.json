@@ -5,6 +5,8 @@
   "properties": {
     "version": {
       "type": "integer",
+      "minimum": 1,
+      "maximum": 2,
       "description": "Configuration file version.",
       "default": 2
     },

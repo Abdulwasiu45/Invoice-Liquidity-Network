@@ -49,13 +49,58 @@ export class ConfigValidationError extends Error {
   }
 }
 
+// ─── Versions ─────────────────────────────────────────────────────────────────
+
+/** Oldest config version this CLI can migrate. */
+export const MIN_SUPPORTED_CONFIG_VERSION = 1;
+/** Config version this CLI writes and understands natively. */
+export const CURRENT_CONFIG_VERSION = 2;
+
+/**
+ * Fail closed on a config version this CLI does not understand (#1662).
+ *
+ * Runs on the raw file contents, before migration or schema defaults, so a
+ * config written by a newer CLI is never coerced to version 2 (and rewritten)
+ * with its newer network or signing settings silently ignored. A missing
+ * version is treated as legacy and migrated as before.
+ */
+export function assertSupportedConfigVersion(rawConfig: unknown, filePath: string | null): void {
+  if (!rawConfig || typeof rawConfig !== 'object') return;
+  const version = (rawConfig as { version?: unknown }).version;
+  if (version === undefined) return;
+
+  const supported =
+    typeof version === 'number' &&
+    Number.isInteger(version) &&
+    version >= MIN_SUPPORTED_CONFIG_VERSION &&
+    version <= CURRENT_CONFIG_VERSION;
+  if (supported) return;
+
+  const source = filePath ? path.basename(filePath) : 'config';
+  const shown = typeof version === 'number' ? String(version) : JSON.stringify(typeof version);
+  const range = `${MIN_SUPPORTED_CONFIG_VERSION}-${CURRENT_CONFIG_VERSION}`;
+  const hint =
+    typeof version === 'number' && version > CURRENT_CONFIG_VERSION
+      ? ' It was probably written by a newer CLI: upgrade @invoice-liquidity/cli to use it.'
+      : '';
+  throw new ConfigValidationError(
+    `Unsupported config version ${shown} in ${source}. This CLI supports config versions ${range}.${hint}`
+  );
+}
+
 // ─── Schema ───────────────────────────────────────────────────────────────────
 
 export const ConfigSchema = z.object({
   /** Path to JSON schema */
   $schema: z.string().optional(),
   /** Config file version. Defaults to 2. */
-  version: z.number().optional().default(2),
+  version: z
+    .number()
+    .int()
+    .min(MIN_SUPPORTED_CONFIG_VERSION)
+    .max(CURRENT_CONFIG_VERSION)
+    .optional()
+    .default(CURRENT_CONFIG_VERSION),
   /** Target Stellar network. Defaults to "testnet". */
   network: z.enum(['testnet', 'mainnet', 'standalone']).optional().default('testnet'),
   horizonUrl: z.string().url().optional(),
@@ -91,6 +136,7 @@ export type ILNConfigFile = z.infer<typeof ConfigSchema>;
  */
 export function migrateConfig(rawConfig: any, filePath: string | null): any {
   if (!rawConfig || typeof rawConfig !== 'object') return rawConfig;
+  assertSupportedConfigVersion(rawConfig, filePath);
 
   // Clone object to avoid mutating the original reference
   const migrated = JSON.parse(JSON.stringify(rawConfig));
@@ -176,6 +222,9 @@ export function loadConfig(options: LoadConfigOptions = {}): ResolvedConfig {
 
   const { rawConfig: initialRawConfig, filePath } = readConfigFile(cwd);
 
+  // Reject unknown versions before migration can rewrite the file.
+  assertSupportedConfigVersion(initialRawConfig, filePath);
+
   // Migrate old configuration structures dynamically
   const rawConfig = migrateConfig(initialRawConfig, filePath);
 
@@ -244,24 +293,58 @@ function assertPassphraseMatchesNetwork(network: SupportedNetwork, passphrase: s
 }
 
 /**
- * `rpcUrl` from the config file is schema-validated, but `ILN_RPC_URL` was
- * taken as-is. Reject anything that is not an http(s) URL, and plain HTTP on
- * mainnet, where it would expose signed transactions to tampering in transit.
+ * Infer the CLI network for a Stellar passphrase, for callers (such as saved
+ * `iln env` environments) that record a passphrase rather than a network name.
+ * Anything other than the public or testnet passphrase is a custom/local
+ * network and is treated as standalone.
  */
-function assertRpcUrl(network: SupportedNetwork, rpcUrl: string): void {
+export function networkForPassphrase(passphrase: string): SupportedNetwork {
+  if (passphrase === DEFAULTS.mainnet.networkPassphrase) return 'mainnet';
+  if (passphrase === DEFAULTS.testnet.networkPassphrase) return 'testnet';
+  return 'standalone';
+}
+
+/**
+ * Shared RPC transport policy (#1660). Returns a human-readable problem, or
+ * null when `rpcUrl` is acceptable for `network`:
+ *
+ * - it must parse as a URL;
+ * - only http: and https: are supported transports;
+ * - mainnet requires https, where plain HTTP would expose signed transactions
+ *   to tampering in transit. Plain HTTP (e.g. localhost, 127.0.0.1, [::1])
+ *   remains available for standalone and testnet development.
+ *
+ * Messages never include the URL itself, which may carry credentials in its
+ * userinfo or query string. `field` names the setting in the message.
+ */
+export function rpcUrlTransportProblem(
+  network: SupportedNetwork,
+  rpcUrl: string,
+  field = 'RPC URL'
+): string | null {
   let protocol: string;
   try {
     protocol = new URL(rpcUrl).protocol;
   } catch {
-    throw new ConfigValidationError(
-      `Invalid RPC URL ${INVALID_URL_MARKER}. Check ILN_RPC_URL or \`rpcUrl\`.`
-    );
+    return `Invalid ${field} ${INVALID_URL_MARKER}: it is not a valid URL.`;
   }
   if (protocol !== 'https:' && protocol !== 'http:') {
-    throw new ConfigValidationError(`RPC URL must use http or https, got "${protocol}".`);
+    return `${field} must use http or https, got "${protocol}".`;
   }
   if (network === 'mainnet' && protocol !== 'https:') {
-    throw new ConfigValidationError('Mainnet RPC URL must use https.');
+    return `Mainnet ${field} must use https.`;
+  }
+  return null;
+}
+
+/**
+ * `rpcUrl` from the config file is schema-validated, but `ILN_RPC_URL` was
+ * taken as-is. Apply the shared transport policy to the resolved value.
+ */
+function assertRpcUrl(network: SupportedNetwork, rpcUrl: string): void {
+  const problem = rpcUrlTransportProblem(network, rpcUrl);
+  if (problem) {
+    throw new ConfigValidationError(`${problem} Check ILN_RPC_URL or \`rpcUrl\`.`);
   }
 }
 

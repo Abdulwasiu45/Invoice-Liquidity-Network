@@ -6,7 +6,7 @@
 
 import pc from 'picocolors';
 import { formatAmount } from './amounts';
-import { formatTimestamp } from './dates';
+import { formatDate } from './dates';
 import { ILNClient } from './client';
 import type { ListedInvoice, ResolvedConfig } from './types';
 
@@ -176,9 +176,7 @@ export class Dashboard {
         console.log(
           `  ${pc.dim('#')}${invoice.id.toString().padEnd(8)} ${status(
             invoice.status.padEnd(10)
-          )} ${formatAmount(invoice.amount).padEnd(15)} ${pc.dim(
-            formatTimestamp(invoice.dueDate).slice(0, 10)
-          )}`
+          )} ${formatAmount(invoice.amount).padEnd(15)} ${pc.dim(formatDate(invoice.dueDate))}`
         );
       }
     }
@@ -207,7 +205,7 @@ export class Dashboard {
           status(invoice.status.padEnd(15)),
           formatAmount(invoice.amount).padEnd(15),
           `${invoice.discountRate} bps`.padEnd(15),
-          formatTimestamp(invoice.dueDate).slice(0, 10).padEnd(15),
+          formatDate(invoice.dueDate).padEnd(15),
           invoice.freelancer.slice(0, 8) + '...',
         ].join('')
       );
