@@ -53,6 +53,7 @@ import {
   fundWalletFromFriendbot,
 } from './wallet';
 import type { Ui } from './format';
+import { redactRpcUrlField } from './redact';
 import type { Invoice, ResolvedConfig } from './types';
 
 import { checkCompatibility } from '@iln/sdk';
@@ -1099,7 +1100,7 @@ export async function runCli(
       const config = load();
       const globalOpts = program.opts() as { json?: boolean };
       if (globalOpts.json) {
-        ui.info(formatJsonSuccess(config));
+        ui.info(formatJsonSuccess(redactRpcUrlField(config)));
       } else {
         ui.info(describeConfig(config));
         ui.info(`  keypairPath  ${config.keypairPath}`);

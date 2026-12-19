@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as readline from 'readline';
+import { redactRpcUrlField, redactUrl } from './redact';
 import type { Environment, EnvironmentConfig } from './types';
 
 const ENV_CONFIG_PATH = path.join(os.homedir(), '.iln', 'environments.json');
@@ -94,7 +95,13 @@ export function registerEnvCommands(program: Command): void {
       }
 
       if (options.json) {
-        console.log(JSON.stringify({ success: true, data: config }, null, 2));
+        const environments = Object.fromEntries(
+          Object.entries(config.environments).map(([envName, env]) => [
+            envName,
+            redactRpcUrlField(env),
+          ])
+        );
+        console.log(JSON.stringify({ success: true, data: { ...config, environments } }, null, 2));
         return;
       }
 
@@ -106,7 +113,7 @@ export function registerEnvCommands(program: Command): void {
         const marker = isActive ? '* ' : '  ';
         console.log(`${marker}${name} ${isActive ? '(active)' : ''}`);
         console.log(`    Contract ID: ${env.contractId}`);
-        console.log(`    RPC URL: ${env.rpcUrl}`);
+        console.log(`    RPC URL: ${redactUrl(env.rpcUrl)}`);
         console.log(`    Network: ${env.networkPassphrase}`);
         if (env.keypairPath) {
           console.log(`    Keypair: ${env.keypairPath}`);
@@ -132,7 +139,7 @@ export function registerEnvCommands(program: Command): void {
 
       console.log(`Switched to environment: ${name}`);
       console.log(`Contract ID: ${config.environments[name].contractId}`);
-      console.log(`RPC URL: ${config.environments[name].rpcUrl}`);
+      console.log(`RPC URL: ${redactUrl(config.environments[name].rpcUrl)}`);
     });
 
   envCommand
@@ -255,14 +262,16 @@ export function registerEnvCommands(program: Command): void {
       const isActive = config.current === name;
 
       if (options.json) {
-        console.log(JSON.stringify({ success: true, data: { ...env, isActive } }, null, 2));
+        console.log(
+          JSON.stringify({ success: true, data: { ...redactRpcUrlField(env), isActive } }, null, 2)
+        );
         return;
       }
 
       console.log(`\nEnvironment: ${name} ${isActive ? '(active)' : ''}`);
       console.log('========================================');
       console.log(`Contract ID: ${env.contractId}`);
-      console.log(`RPC URL: ${env.rpcUrl}`);
+      console.log(`RPC URL: ${redactUrl(env.rpcUrl)}`);
       console.log(`Network Passphrase: ${env.networkPassphrase}`);
       if (env.keypairPath) {
         console.log(`Keypair Path: ${env.keypairPath}`);

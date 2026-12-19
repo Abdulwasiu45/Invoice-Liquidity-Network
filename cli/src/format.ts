@@ -2,6 +2,7 @@ import pc from 'picocolors';
 
 import { formatAmount } from './amounts';
 import { formatTimestamp } from './dates';
+import { redactUrl } from './redact';
 import type { Invoice, ListedInvoice, ProtocolConfig, ResolvedConfig } from './types';
 
 export interface Ui {
@@ -29,7 +30,7 @@ export function createUi(stdout: NodeJS.WritableStream, stderr: NodeJS.WritableS
 }
 
 export function describeConfig(config: ResolvedConfig): string {
-  return `${config.network} | ${config.rpcUrl} | ${config.contractId}`;
+  return `${config.network} | ${redactUrl(config.rpcUrl)} | ${config.contractId}`;
 }
 
 function formatStatus(status: string): string {
