@@ -3,7 +3,14 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { ILNSdk, ILN_TESTNET, createFreighterSigner } from '@iln/sdk';
-import type { Invoice, ProtocolConfig, TransactionSigner } from '@iln/sdk';
+import type { Invoice, ProtocolConfig } from '@iln/sdk';
+import {
+  amountInputStep,
+  formatInvoiceAmount,
+  getInvoiceStatusPresentation,
+  parseInvoiceAmountInput,
+  USDC_TOKEN,
+} from './invoice-ui';
 
 // ── SDK Singleton ────────────────────────────────────────────────────────────
 
@@ -24,7 +31,7 @@ interface InvoiceFormProps {
   onError: (error: string) => void;
 }
 
-function InvoiceForm({ sdk, onSubmit, onError }: InvoiceFormProps) {
+export function InvoiceForm({ sdk, onSubmit, onError }: InvoiceFormProps) {
   const [payer, setPayer] = useState('');
   const [amount, setAmount] = useState('');
   const [discountRate, setDiscountRate] = useState('500');
@@ -35,10 +42,11 @@ function InvoiceForm({ sdk, onSubmit, onError }: InvoiceFormProps) {
     setLoading(true);
 
     try {
+      const parsedAmount = parseInvoiceAmountInput(amount, USDC_TOKEN);
       const invoiceId = await sdk.submitInvoice({
         freelancer: await freighterSigner.getPublicKey(),
         payer,
-        amount: BigInt(Math.floor(parseFloat(amount) * 10_000_000)),
+        amount: parsedAmount,
         dueDate: Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60,
         discountRate: parseInt(discountRate, 10),
       });
@@ -71,14 +79,27 @@ function InvoiceForm({ sdk, onSubmit, onError }: InvoiceFormProps) {
         <label style={{ display: 'block', marginBottom: 4 }}>Amount (USDC)</label>
         <input
           type="number"
-          step="0.01"
-          min="0.01"
+          inputMode="decimal"
+          min={amountInputStep(USDC_TOKEN.decimals)}
+          step={amountInputStep(USDC_TOKEN.decimals)}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
           placeholder="10.00"
           required
           style={{ width: '100%', padding: 8 }}
         />
+        <small>
+          Up to {USDC_TOKEN.decimals} decimal places.{' '}
+          {amount.trim()
+            ? (() => {
+                try {
+                  return `Will submit ${formatInvoiceAmount(parseInvoiceAmountInput(amount, USDC_TOKEN), USDC_TOKEN)} USDC.`;
+                } catch {
+                  return 'Enter a valid amount with no excess precision.';
+                }
+              })()
+            : `Step ${amountInputStep(USDC_TOKEN.decimals)} USDC.`}
+        </small>
       </div>
 
       <div style={{ marginBottom: 12 }}>
@@ -119,7 +140,7 @@ interface InvoiceListProps {
   invoices: Invoice[];
 }
 
-function InvoiceList({ invoices }: InvoiceListProps) {
+export function InvoiceList({ invoices }: InvoiceListProps) {
   if (invoices.length === 0) {
     return <p style={{ textAlign: 'center' }}>No invoices yet.</p>;
   }
@@ -137,37 +158,36 @@ function InvoiceList({ invoices }: InvoiceListProps) {
           </tr>
         </thead>
         <tbody>
-          {invoices.map((inv) => (
-            <tr key={String(inv.id)} style={{ borderBottom: '1px solid #eee' }}>
-              <td style={{ padding: 8 }}>{String(inv.id)}</td>
-              <td style={{ padding: 8 }}>
-                <span
-                  style={{
-                    padding: '2px 8px',
-                    borderRadius: 4,
-                    backgroundColor:
-                      inv.status === 'Paid'
-                        ? '#10b981'
-                        : inv.status === 'Funded'
-                        ? '#3b82f6'
-                        : inv.status === 'Defaulted'
-                        ? '#ef4444'
-                        : '#f59e0b',
-                    color: 'white',
-                    fontSize: 12,
-                  }}
-                >
-                  {inv.status}
-                </span>
-              </td>
-              <td style={{ padding: 8, textAlign: 'right' }}>
-                {(Number(inv.amount) / 10_000_000).toFixed(2)} USDC
-              </td>
-              <td style={{ padding: 8, textAlign: 'right' }}>
-                {(inv.discountRate / 100).toFixed(1)}%
-              </td>
-            </tr>
-          ))}
+          {invoices.map((inv) => {
+            const status = getInvoiceStatusPresentation(inv.status);
+            return (
+              <tr key={String(inv.id)} style={{ borderBottom: '1px solid #eee' }}>
+                <td style={{ padding: 8 }}>{String(inv.id)}</td>
+                <td style={{ padding: 8 }}>
+                  <span
+                    aria-label={`Status: ${status.label}`}
+                    title={status.label}
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: 4,
+                      backgroundColor: status.backgroundColor,
+                      color: status.color,
+                      fontSize: 12,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {status.label}
+                  </span>
+                </td>
+                <td style={{ padding: 8, textAlign: 'right' }}>
+                  {formatInvoiceAmount(inv.amount, USDC_TOKEN)} USDC
+                </td>
+                <td style={{ padding: 8, textAlign: 'right' }}>
+                  {(inv.discountRate / 100).toFixed(1)}%
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>

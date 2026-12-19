@@ -5,7 +5,8 @@
   "private": true,
   "scripts": {
     "start": "react-scripts start",
-    "build": "react-scripts build"
+    "build": "react-scripts build",
+    "test": "vitest run"
   },
   "dependencies": {
     "@iln/sdk": "file:../../sdk",
@@ -18,7 +19,8 @@
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.5"
   },
   "browserslist": {
     "production": [
