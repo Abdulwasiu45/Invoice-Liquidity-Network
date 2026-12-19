@@ -31,6 +31,30 @@ export interface UseAuctionRateOptions {
   now?: () => number;
 }
 
+/**
+ * Terminal invoice states: no contract transition can follow these.
+ * Polling is stopped automatically when the resolved invoice reaches any of
+ * these states. Manual `refetch()` remains available for an explicit reload.
+ */
+const TERMINAL_STATUSES = new Set(['paid', 'defaulted', 'expired', 'cancelled']);
+
+/**
+ * Returns true when no further polling is useful:
+ * – the invoice is in a terminal state (Paid, Defaulted, Expired, Cancelled), OR
+ * – the invoice has no Dutch auction parameters (fixed-rate / already funded).
+ *
+ * Active, non-terminal auction invoices return false.
+ */
+export function shouldStopPolling(state: AuctionRateState): boolean {
+  const status = (state.invoice as Record<string, unknown> | undefined)?.status;
+  const lc = typeof status === 'string' ? status.toLowerCase() : '';
+  if (TERMINAL_STATUSES.has(lc)) return true;
+  // A funded (but not yet paid/defaulted) or non-auction invoice: no live rate
+  // is changing, so continuous polling adds no value.
+  if (!state.hasAuction || state.isFunded) return true;
+  return false;
+}
+
 export interface UseAuctionRateResult extends AuctionRateState {
   isLoading: boolean;
   error: Error | null;
@@ -233,10 +257,20 @@ export function useAuctionRate(
     },
     enabled: invoiceId > 0 && Boolean(client),
     placeholderData: initialInvoice,
-    refetchInterval: pollIntervalMs,
+    // refetchInterval receives the Query object so React Query re-evaluates the
+    // decision after every successful fetch against the freshest data.
+    // Terminal or non-auction invoices return false (no background poll);
+    // active auctions return the configured interval.
+    // Manual refetch() bypasses this check and always fires the queryFn.
+    refetchInterval: (query) => {
+      const latestData = query.state.data as Invoice | undefined;
+      const latestState = deriveAuctionRateState(latestData, Math.floor(Date.now() / 1000));
+      return shouldStopPolling(latestState) ? false : pollIntervalMs;
+    },
     staleTime: Math.min(pollIntervalMs, 30_000),
   });
 
+  // Derive display state from the latest fetched invoice and the live clock.
   const state = useMemo(() => deriveAuctionRateState(data, nowSeconds), [data, nowSeconds]);
 
   return {
