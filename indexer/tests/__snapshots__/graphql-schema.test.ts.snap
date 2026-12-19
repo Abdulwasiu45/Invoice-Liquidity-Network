@@ -17,9 +17,14 @@ exports[`GraphQL schema snapshot > modular schema (graphql/schema.ts) should mat
 
 enum InvoiceStatus {
   Pending
+  PartiallyFunded
   Funded
   Paid
   Defaulted
+  Appealed
+  Disputed
+  Expired
+  Cancelled
 }
 
 enum ILNEventType {
@@ -66,9 +71,14 @@ type Subscription {
 exports[`GraphQL schema snapshot > monolithic schema (graphql.ts) should match snapshot 1`] = `
 "enum InvoiceStatus {
   Pending
+  PartiallyFunded
   Funded
   Paid
   Defaulted
+  Appealed
+  Disputed
+  Expired
+  Cancelled
 }
 
 type Invoice {
